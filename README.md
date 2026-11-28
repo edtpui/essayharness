@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="EssayHarness: dictate your stories once, draft scholarship essays that sound like you" width="100%">
+  <img src="docs/assets/banner.svg" alt="EssayHarness: dictate your stories once, draft essays that sound like you" width="100%">
 </p>
 
 <p align="center">
@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <strong>Your scholarship essays, written from your own stories, in your own voice, on your own machine.</strong>
+  <strong>Your essays, written from your own stories, in your own voice, on your own machine.</strong>
 </p>
 
-Dictate your life experiences once and keep them in a local **experience bank**. When a scholarship prompt lands, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
+Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a scholarship essay, a personal statement, or any other application, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
 
 Your own API keys, dictation streamed straight from your browser, plain-file local storage, and an agent that asks questions instead of guessing.
 
@@ -65,7 +65,7 @@ Then launch the app normally. A fresh download of a new version is quarantined a
    **Upload essays and stories** (`.docx`, `.pdf`, `.txt`, `.md`, up to 20 at once, or drag them in): each is added to the bank and gets a candid review from the coach — what works, what's weak, how to strengthen it, and which prompts it could answer.
 2. **Experience bank.** Review and correct everything the agent extracted. Essays only use what's in the bank and in your answers, so fixing a wrong detail here fixes every future draft. *About you* holds facts every essay can use.
    **Graph** shows every experience linked by the qualities and people they share, the essays that use them and the documents they came from. Zoom, pan, filter, search, and click a node to see its connections.
-3. **Essays.** Paste the prompt, the length limit and the scholarship's criteria, then work on the essay in a **chat**: tell it stories, details you forgot, or what to change, by dictation or typing. Each message is kept, saved to your bank when it says something about you, and the coach replies and plans, drafts, revises or fact-checks as needed. The draft panel beside the chat always shows the current version.
+3. **Essays.** Paste the prompt, the length limit and the criteria, then work on the essay in a **chat**: tell it stories, details you forgot, or what to change, by dictation or typing. Each message is kept, saved to your bank when it says something about you, and the coach replies and plans, drafts, revises or fact-checks as needed. The draft panel beside the chat always shows the current version.
    - **Plan:** the agent proposes two or three angles, outlines them against specific experiences, and lists the **gap questions** the essay needs answered.
    - **Questions:** answer by dictation or typing; answers go into the bank too. Re-plan to let it check for anything else.
    - **Draft:** streamed live, in your voice (it uses your quotes, dictated notes and any writing samples you mark), within the limit.
@@ -107,7 +107,7 @@ To move your bank to another computer, or keep a backup of it: on the Experience
 
 Storage is local, processing is not: notes and drafts go to whichever model provider you choose, and dictation audio goes to Deepgram. With an Ollama model nothing but dictation leaves your machine.
 
-Check each scholarship's rules on AI assistance before submitting. The app is built to keep essays factual and in your voice, but you are the author of record.
+Check each program's rules on AI assistance before submitting. The app is built to keep essays factual and in your voice, but you are the author of record.
 
 ## Using it from your phone or another device
 
