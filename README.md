@@ -18,6 +18,14 @@ Dictate your life experiences once and keep them in a local **experience bank**.
 
 Your own API keys, dictation streamed straight from your browser, plain-file local storage, and an agent that asks questions instead of guessing.
 
+**Why experiences win essays**
+
+Grades and activity lists tell a committee what you have done. The essay is where they decide who you are, and it is judged on character: how you respond to a setback, what you notice, how you treat people. That only comes through in specific moments from your own life, told in your own words. It is also exactly what a language model cannot invent for you. Asked to write from nothing, it produces a smooth essay that could belong to anyone, and readers can tell.
+
+**How EssayHarness matches story to prompt**
+
+Your bank stores each experience with the qualities it shows: skills, outcomes, reflections, the people in it. Paste a prompt and the agent reads it against the whole bank, then proposes two or three angles, each built on the specific experiences that fit it. The match is the point: the right story for a question about failure is rarely your biggest win, and the agent looks for the story that answers the question, not the most impressive one. If the best angle is missing a piece, it asks you for it instead of making it up, and your answer joins the bank for every essay after.
+
 ## Download
 
 | Platform | Get it |
