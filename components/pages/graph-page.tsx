@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import Link from "next/link";
 import { api, messageOf } from "@/lib/api";
-import { forceLayout, type Point } from "@/lib/force-layout";
+import { createForceSimulation, forceLayout, type ForceSimulation, type Point } from "@/lib/force-layout";
 import { CATEGORIES, CATEGORY_LABELS, GRAPH_NODE_KINDS, type Category, type GraphData, type GraphNode, type GraphNodeKind } from "@/lib/types";
 import { normalizeForMatch } from "@/lib/text";
 import { Badge, Button, EmptyState, Notice, PageHeader, TextInput, cx } from "../ui";
@@ -35,8 +35,13 @@ export function GraphPage() {
 	const [selected, setSelected] = useState<string | null>(null);
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [view, setView] = useState<View>({ x: -600, y: -450, w: 1200, h: 900 });
+	const [positions, setPositions] = useState<Map<string, Point>>(new Map());
 	const svgRef = useRef<SVGSVGElement>(null);
 	const drag = useRef<{ startX: number; startY: number; view: View; moved: boolean } | null>(null);
+	const nodeDrag = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
+	const simRef = useRef<ForceSimulation | null>(null);
+	const simActive = useRef(false);
+	const centerTarget = useRef<Point | null>(null);
 	const [box, setBox] = useState({ width: 800, height: 600 });
 
 	useEffect(() => {
@@ -62,16 +67,15 @@ export function GraphPage() {
 		return { nodes, edges: graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target)) };
 	}, [graph, shown]);
 
-	const positions = useMemo<Map<string, Point>>(
-		() => forceLayout(visible.nodes.map((n) => n.id), visible.edges, Math.max(900, Math.sqrt(visible.nodes.length) * 160)),
+	const graphKey = useMemo(
+		() => `${visible.nodes.map((n) => n.id).join("|")}#${visible.edges.map((e) => `${e.source}>${e.target}`).join("|")}`,
 		[visible],
 	);
 
-	// Fit the view to the laid-out graph.
-	useEffect(() => {
-		if (!positions.size) return;
+	const fitView = (pos: Map<string, Point>) => {
+		if (!pos.size) return;
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-		for (const p of positions.values()) {
+		for (const p of pos.values()) {
 			minX = Math.min(minX, p.x);
 			minY = Math.min(minY, p.y);
 			maxX = Math.max(maxX, p.x);
@@ -84,7 +88,60 @@ export function GraphPage() {
 		const h = box.height * scale;
 		const usedH = (maxY - minY) / scale;
 		setView({ x: minX - left * scale, y: minY - (top + (box.height - top - bottom - usedH) / 2) * scale, w, h });
-	}, [positions, box.width, box.height]);
+	};
+
+	// (Re)build the live simulation whenever the visible graph changes. The
+	// one-shot layout seeds it, so it opens settled and then stays alive:
+	// nodes can be dragged and the rest of the graph reacts.
+	useEffect(() => {
+		const ids = visible.nodes.map((n) => n.id);
+		const size = Math.max(900, Math.sqrt(ids.length) * 160);
+		const seed = forceLayout(ids, visible.edges, size);
+		simRef.current = createForceSimulation(ids, visible.edges, size, seed);
+		simActive.current = true;
+		centerTarget.current = null;
+		setPositions(seed);
+		fitView(seed);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [graphKey]);
+
+	// Animation loop: step the simulation while it has energy, and ease the
+	// view toward a clicked node. Idle frames cost almost nothing.
+	useEffect(() => {
+		let raf = 0;
+		let calmFrames = 0;
+		const tick = () => {
+			raf = requestAnimationFrame(tick);
+			const sim = simRef.current;
+			if (sim && simActive.current) {
+				let speed = 0;
+				for (let s = 0; s < 2; s++) speed = sim.step();
+				setPositions(sim.positions());
+				if (speed < 0.08 && !nodeDrag.current) {
+					calmFrames += 1;
+					if (calmFrames > 40) simActive.current = false;
+				} else {
+					calmFrames = 0;
+				}
+			}
+			const target = centerTarget.current;
+			if (target) {
+				setView((v) => {
+					const cx = v.x + v.w / 2;
+					const cy = v.y + v.h / 2;
+					const nx = cx + (target.x - cx) * 0.16;
+					const ny = cy + (target.y - cy) * 0.16;
+					if (Math.abs(target.x - nx) < 0.5 && Math.abs(target.y - ny) < 0.5) {
+						centerTarget.current = null;
+						return { ...v, x: target.x - v.w / 2, y: target.y - v.h / 2 };
+					}
+					return { ...v, x: nx - v.w / 2, y: ny - v.h / 2 };
+				});
+			}
+		};
+		raf = requestAnimationFrame(tick);
+		return () => cancelAnimationFrame(raf);
+	}, []);
 
 	const neighbors = useMemo(() => {
 		const map = new Map<string, Set<string>>();
@@ -119,6 +176,7 @@ export function GraphPage() {
 	const onWheel = (e: ReactWheelEvent<SVGSVGElement>) => {
 		const factor = e.deltaY > 0 ? 1.15 : 1 / 1.15;
 		const at = toGraph(e.clientX, e.clientY);
+		centerTarget.current = null;
 		setView((v) => {
 			const w = Math.min(20000, Math.max(150, v.w * factor));
 			const h = (v.h / v.w) * w;
@@ -127,10 +185,21 @@ export function GraphPage() {
 	};
 
 	const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+		if (nodeDrag.current) return;
 		drag.current = { startX: e.clientX, startY: e.clientY, view, moved: false };
 		(e.target as Element).setPointerCapture?.(e.pointerId);
 	};
 	const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+		const nd = nodeDrag.current;
+		if (nd) {
+			if (Math.abs(e.clientX - nd.startX) + Math.abs(e.clientY - nd.startY) > 3) nd.moved = true;
+			if (nd.moved) {
+				simRef.current?.pin(nd.id, toGraph(e.clientX, e.clientY));
+				simRef.current?.reheat(0.35);
+				simActive.current = true;
+			}
+			return;
+		}
 		const d = drag.current;
 		if (!d) return;
 		const rect = svgRef.current!.getBoundingClientRect();
@@ -138,9 +207,25 @@ export function GraphPage() {
 		const mx = e.clientX - d.startX;
 		const my = e.clientY - d.startY;
 		if (Math.abs(mx) + Math.abs(my) > 3) d.moved = true;
+		if (d.moved) centerTarget.current = null;
 		setView({ ...d.view, x: d.view.x - mx * scale, y: d.view.y - my * scale });
 	};
 	const onPointerUp = () => {
+		const nd = nodeDrag.current;
+		if (nd) {
+			simRef.current?.pin(nd.id, null);
+			simRef.current?.reheat(0.5);
+			simActive.current = true;
+			if (!nd.moved) {
+				setSelected(nd.id);
+				const p = positions.get(nd.id);
+				if (p) centerTarget.current = p;
+			}
+			nodeDrag.current = null;
+			drag.current = null;
+			return;
+		}
+		if (drag.current && !drag.current.moved) setSelected(null);
 		drag.current = null;
 	};
 
@@ -152,12 +237,14 @@ export function GraphPage() {
 
 	// Graph units per screen pixel: sizes below are in pixels times this.
 	const labelScale = Math.max(view.w / box.width, view.h / box.height);
+	// Obsidian-style: when zoomed far out, only well-connected nodes keep labels.
+	const zoomedOut = labelScale > 1.9;
 
 	return (
 		<>
 			<PageHeader
 				title="Graph"
-				description="Your experiences, linked by the qualities and people they share, the essays that use them, and the documents they came from. Scroll to zoom, drag to pan, click a node for details."
+				description="Your experiences, linked by the qualities and people they share, the essays that use them, and the documents they came from. Scroll to zoom, drag to pan, drag a node to rearrange the graph, click a node for details."
 			/>
 			{error && <Notice className="mb-4">{error}</Notice>}
 			{graph && graph.nodes.length === 0 ? (
@@ -186,9 +273,6 @@ export function GraphPage() {
 								onPointerDown={onPointerDown}
 								onPointerMove={onPointerMove}
 								onPointerUp={onPointerUp}
-								onClick={(e) => {
-									if (e.target === svgRef.current && !drag.current?.moved) setSelected(null);
-								}}
 								role="img"
 								aria-label="Experience graph"
 							>
@@ -218,9 +302,13 @@ export function GraphPage() {
 										const p = positions.get(n.id);
 										if (!p) return null;
 										const dim = (focusSet && !focusSet.has(n.id)) || (matches && !matches.has(n.id));
-										const r = RADIUS[n.kind] * labelScale;
+										const degree = neighbors.get(n.id)?.size ?? 0;
+										const r = RADIUS[n.kind] * Math.min(2.1, 0.85 + 0.28 * Math.sqrt(degree)) * labelScale;
 										const fill = n.kind === "experience" ? CATEGORY_COLORS[n.category ?? "other"] : n.kind === "essay" ? "var(--color-accent)" : "var(--color-paper)";
-										const showLabel = n.kind === "experience" || n.kind === "essay" || n.kind === "document" || focusSet?.has(n.id) || matches?.has(n.id);
+										const showLabel =
+											focusSet?.has(n.id) ||
+											matches?.has(n.id) ||
+											((n.kind === "experience" || n.kind === "essay" || n.kind === "document") && (!zoomedOut || degree >= 5));
 										return (
 											<g
 												key={n.id}
@@ -228,10 +316,10 @@ export function GraphPage() {
 												className="cursor-pointer"
 												onPointerEnter={() => setHovered(n.id)}
 												onPointerLeave={() => setHovered(null)}
-												onPointerDown={(e) => e.stopPropagation()}
-												onClick={(e) => {
+												onPointerDown={(e) => {
 													e.stopPropagation();
-													setSelected(n.id);
+													nodeDrag.current = { id: n.id, startX: e.clientX, startY: e.clientY, moved: false };
+													svgRef.current?.setPointerCapture?.(e.pointerId);
 												}}
 											>
 												{n.kind === "document" ? (
@@ -267,7 +355,11 @@ export function GraphPage() {
 
 					<aside className="grid min-w-0 content-start gap-4 text-sm [&>*]:min-w-0">
 						{selectedNode ? (
-							<NodeDetails node={selectedNode} neighbors={[...(neighbors.get(selectedNode.id) ?? [])].map((id) => byId.get(id)).filter((n): n is GraphNode => Boolean(n))} onSelect={setSelected} />
+							<NodeDetails node={selectedNode} neighbors={[...(neighbors.get(selectedNode.id) ?? [])].map((id) => byId.get(id)).filter((n): n is GraphNode => Boolean(n))} onSelect={(id) => {
+								setSelected(id);
+								const p = positions.get(id);
+								if (p) centerTarget.current = p;
+							}} />
 						) : (
 							<p className="text-muted">Click a node to see what it connects to.</p>
 						)}
@@ -283,7 +375,7 @@ export function GraphPage() {
 							</ul>
 							<p className="mt-3 text-xs text-muted">
 								Filled accent circles are essays; small ringed circles are qualities (green ring) and people (amber ring) shared by two or more experiences;
-								squares are uploaded documents, linked by dashed lines to what was taken from them.
+								squares are uploaded documents, linked by dashed lines to what was taken from them. Bigger circles have more connections.
 							</p>
 						</div>
 					</aside>
