@@ -15,6 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
@@ -24,7 +25,10 @@ const TAG = "v1.7.6";
 const TARBALL = `https://codeload.github.com/ggerganov/whisper.cpp/tar.gz/refs/tags/${TAG}`;
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const work = path.join(root, "whisper-build");
+// The build tree lives outside the project on purpose: the Next standalone
+// copy and electron-builder both sweep up stray project-root folders, and
+// a previous release shipped this tree inside the app.
+const work = path.join(os.tmpdir(), "essayharness-whisper-build");
 const outDir = path.join(root, "whisper-bin");
 
 const run = (cmd, args, cwd) => {
