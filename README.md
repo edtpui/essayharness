@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.4.2"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.5.0"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edtpui/essayharness?style=flat-square" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/edtpui/essayharness/releases"><img src="https://img.shields.io/github/downloads/edtpui/essayharness/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/edtpui/essayharness/stargazers"><img src="https://img.shields.io/github/stars/edtpui/essayharness?style=flat-square" alt="GitHub stars"></a>
@@ -16,7 +16,7 @@
 
 Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a Common App essay, a scholarship essay, a personal statement, or any other application, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
 
-Your own API keys, dictation streamed straight from your browser, plain-file local storage, and an agent that asks questions instead of guessing.
+Your own API keys, dictation transcribed on your own machine, plain-file local storage, and an agent that asks questions instead of guessing.
 
 **Why experiences win essays**
 
@@ -30,7 +30,7 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 - **Grounded, not generated.** Drafts are built only from your bank and your answers. A built-in fact check lists anything a draft claims that your material doesn't support.
 - **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day.
-- **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama and nothing but dictation leaves the machine.
+- **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama; dictation is transcribed on your computer too, so nothing needs to leave the machine.
 - **Open source, no subscription.** Comparable tools are hosted services that store your stories on their servers and charge by the month. EssayHarness is open source (AGPL-3.0), free to download, and the only ongoing cost is your own model key, if you use one.
 - **One bank, every application.** Tell a story once and reuse it across your Common App essay, scholarship applications, personal statements, and any other prompt that asks for it.
 - **25+ model providers.** Claude, OpenAI, Gemini, OpenRouter, and many more, plus any OpenAI-compatible endpoint.
@@ -56,12 +56,14 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 | Platform | Get it |
 | --- | --- |
-| Windows | [EssayHarness.Setup.0.4.2.exe](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness.Setup.0.4.2.exe) |
-| macOS (Apple Silicon) | [EssayHarness-0.4.2-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness-0.4.2-arm64.dmg) |
-| macOS (Intel) | [EssayHarness-0.4.2.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness-0.4.2.dmg) |
-| Docker | `docker pull ghcr.io/edtpui/essayharness:0.4.2` |
+| Windows | [EssayHarness.Setup.0.5.0.exe](https://github.com/edtpui/essayharness/releases/download/v0.5.0/EssayHarness.Setup.0.5.0.exe) |
+| macOS (Apple Silicon) | [EssayHarness-0.5.0-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.5.0/EssayHarness-0.5.0-arm64.dmg) |
+| macOS (Intel) | [EssayHarness-0.5.0.dmg](https://github.com/edtpui/essayharness/releases/download/v0.5.0/EssayHarness-0.5.0.dmg) |
+| Docker | `docker pull ghcr.io/edtpui/essayharness:0.5.0` |
 
-Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.4.2 release](https://github.com/edtpui/essayharness/releases/tag/v0.4.2) for details.
+Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.5.0 release](https://github.com/edtpui/essayharness/releases/tag/v0.5.0) for details.
+
+Dictation runs locally with a built-in Whisper engine. The first time you use it, the app downloads its speech model (about 142 MB) into the data folder; after that your audio is transcribed on your computer and is never sent anywhere. Settings also offers Deepgram dictation if you prefer it, but that sends your audio to Deepgram's servers and is not private.
 
 ### First launch on macOS
 
@@ -93,7 +95,7 @@ npm run dev
 Open http://127.0.0.1:3400 and add your keys in **Settings**:
 
 - **Anthropic** for Claude (the default writing model is `claude-opus-5-5`), or any of the other API-key providers available (OpenAI, Google Gemini, OpenRouter, xAI, Mistral, DeepSeek, Groq, Together, Fireworks, Cerebras, Hugging Face, NVIDIA, Baseten, Vercel AI Gateway, OpenCode, Meta, Moonshot, Kimi, MiniMax, Z.AI, Ant Ling, Qwen and Xiaomi token plans), or any **OpenAI-compatible endpoint** — e.g. Ollama at `http://localhost:11434/v1` for fully local models. A second, cheaper model can be set for sorting notes.
-- **Deepgram** for dictation. The key needs **Member** permission or higher, because the app mints short-lived browser tokens from it (`/v1/auth/grant`); audio goes from the browser to Deepgram directly and never through this server.
+- **Deepgram** (optional) only if you switch dictation away from the built-in local engine in Settings. The key needs **Member** permission or higher, because the app mints short-lived browser tokens from it (`/v1/auth/grant`); audio goes from the browser to Deepgram directly and never through this server. Deepgram dictation is not private: your audio is transcribed on Deepgram's servers. The local Whisper engine is the safer option and needs no key.
 
 For a production build: `npm run build` then `npm start` (both bind to 127.0.0.1:3400).
 
@@ -114,7 +116,7 @@ Everything lives in one folder, `%USERPROFILE%\.essayharness` by default (set `S
 
 To move your bank to another computer, or keep a backup of it: on the Experience bank page, **Export bank** downloads one JSON file holding your profile, notes, and experiences. On the other install, **Import bank** on the same page reads it back. Anything already there is skipped, so importing the same file twice changes nothing, and an import never overwrites a profile you have already filled in on that install. Essays, settings, and API keys are not in the file.
 
-Storage is local, processing is not: notes and drafts go to whichever model provider you choose, and dictation audio goes to Deepgram. With an Ollama model nothing but dictation leaves your machine.
+Storage is local, and processing can be too: notes and drafts go to whichever model provider you choose, and dictation is transcribed on your computer by the built-in Whisper engine. With an Ollama model, nothing leaves your machine. The exception is dictation set to Deepgram in Settings: then your audio goes to Deepgram's servers, which is not private.
 
 Check each program's rules on AI assistance before submitting. The app is built to keep essays factual and in your voice, but you are the author of record.
 
@@ -146,7 +148,7 @@ npm run build
 | Plan, draft, revise, fact check | `server/essays.ts` |
 | File storage (atomic writes, per-record locks) | `server/store.ts`, `server/db.ts` |
 | API guard (host / origin checks) | `proxy.ts`, `server/security.ts` |
-| Dictation (AudioWorklet → Deepgram WebSocket) | `components/dictation.tsx`, `public/worklets/pcm-capture.js` |
+| Dictation (local Whisper sidecar, or Deepgram WebSocket) | `components/dictation.tsx`, `server/whisper.ts`, `public/worklets/pcm-capture.js` |
 | Pages | `components/pages/` |
 
 With Claude models the app sends `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`), so a request that the requested model declines is retried server-side on a fallback model instead of failing.

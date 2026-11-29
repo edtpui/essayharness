@@ -42,6 +42,9 @@
   "exclude": [
     "node_modules",
     ".next",
-    "dist"
+    "dist",
+    "dist-app",
+    "whisper-build",
+    "whisper-bin"
   ]
 }

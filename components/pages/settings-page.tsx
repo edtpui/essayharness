@@ -6,6 +6,7 @@ import { PROVIDER_LIST, providerInfo, providerLabel } from "@/lib/providers";
 import type { CredentialName, CredentialStatus, ModelRef, Provider, Settings, SettingsView, UsageSummary } from "@/lib/types";
 import { DICTATION_LANGUAGES, formatDateTime, formatUsd } from "@/lib/text";
 import { useApp } from "../app-context";
+import { WhisperModelDownload } from "../dictation";
 import { Badge, Button, Field, Notice, PageHeader, Section, Select, TextInput } from "../ui";
 
 const suggested = (provider: Provider): string[] => providerInfo(provider)?.models ?? [];
@@ -44,7 +45,7 @@ export function SettingsPage() {
 						Set <code className="mono">SE_DATA_DIR</code> to move it.
 					</p>
 					<p className="mt-2 text-muted">
-						Stored locally, but not processed offline: notes and drafts are sent to the model provider you choose, and dictation audio goes to Deepgram.
+						Stored locally, but not all processing is: notes and drafts are sent to the model provider you choose. Dictation with the local Whisper engine is transcribed on this computer; with Deepgram, your audio goes to Deepgram's servers.
 					</p>
 				</div>
 			</Section>
@@ -116,6 +117,7 @@ function ModelPicker({ label, value, onChange, customName }: { label: string; va
 }
 
 function ModelSettings({ view, onSaved }: { view: SettingsView; onSaved: (view: SettingsView) => void }) {
+	const { refresh } = useApp();
 	const [form, setForm] = useState<Settings>(view.settings);
 	const [separate, setSeparate] = useState(view.settings.extractionModel !== null);
 	const [busy, setBusy] = useState(false);
@@ -169,6 +171,12 @@ function ModelSettings({ view, onSaved }: { view: SettingsView; onSaved: (view: 
 					</Field>
 				</div>
 				<div className="grid gap-3 sm:grid-cols-2">
+					<Field label="Dictation engine" hint="Local Whisper transcribes on this computer. Deepgram sends your audio to Deepgram's servers.">
+						<Select value={form.dictationEngine} onChange={(e) => set("dictationEngine", e.target.value as Settings["dictationEngine"])}>
+							<option value="whisper">Local Whisper (on this computer)</option>
+							<option value="deepgram">Deepgram (cloud, not private)</option>
+						</Select>
+					</Field>
 					<Field label="Dictation language">
 						<Select value={form.dictationLanguage} onChange={(e) => set("dictationLanguage", e.target.value)}>
 							{DICTATION_LANGUAGES.map((l) => (
@@ -178,6 +186,20 @@ function ModelSettings({ view, onSaved }: { view: SettingsView; onSaved: (view: 
 							))}
 						</Select>
 					</Field>
+				</div>
+				{form.dictationEngine === "whisper" && (
+					<div className="flex flex-wrap items-center gap-2 text-sm">
+						<span className="font-medium">Local dictation model</span>
+						{!view.whisper.available ? (
+							<span className="text-muted">The local engine ships with the desktop app, so it is not available in this install.</span>
+						) : view.whisper.modelDownloaded ? (
+							<span className="text-muted">Downloaded. Dictation stays on this computer.</span>
+						) : (
+							<WhisperModelDownload onDone={refresh} />
+						)}
+					</div>
+				)}
+				<div className="grid gap-3 sm:grid-cols-2">
 					<Field label="Most questions per plan" hint="Leave blank to let the model decide how many it needs.">
 						<TextInput
 							inputMode="numeric"

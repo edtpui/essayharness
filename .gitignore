@@ -3,6 +3,8 @@ node_modules/
 out/
 dist/
 dist-app/
+whisper-bin/
+whisper-build/
 coverage/
 *.tsbuildinfo
 next-env.d.ts

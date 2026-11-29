@@ -48,6 +48,12 @@ function startServer() {
 		HOSTNAME: HOST,
 		PORT: String(PORT),
 	};
+	if (app.isPackaged) {
+		// The local dictation engine ships as resources/whisper. It is a
+		// console binary the server spawns hidden, as its own child: no
+		// Dock icon, no menu bar item, no window.
+		env.SE_WHISPER_DIR = path.join(process.resourcesPath, "whisper");
+	}
 	serverProcess = utilityProcess.fork(entry, [], {
 		cwd: path.dirname(entry),
 		env,

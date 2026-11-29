@@ -24,6 +24,11 @@ extraResources:
   # them anyway by walking up from server.js.
   - from: dist-app/deps
     to: node_modules
+  # The local dictation engine (whisper.cpp builds, one per platform and
+  # architecture, produced by scripts/build-whisper.mjs before packaging).
+  # The server picks the file matching its own platform at runtime.
+  - from: whisper-bin
+    to: whisper
 
 win:
   target:

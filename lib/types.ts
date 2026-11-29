@@ -318,6 +318,8 @@ export const SettingsSchema = z.object({
 	customBaseUrl: z.string().default("http://localhost:11434/v1"),
 	customName: z.string().default("Local model"),
 	dictationLanguage: z.string().default("en"),
+	/** How dictation is transcribed: on this computer with Whisper, or by Deepgram's cloud service. */
+	dictationEngine: z.enum(["deepgram", "whisper"]).default("whisper"),
 	/** The most gap questions one planning pass may ask; null lets the model decide. */
 	maxQuestions: z.number().int().min(1).max(12).nullable().default(6),
 });
@@ -333,6 +335,7 @@ export const SettingsInputSchema = z.object({
 		.refine((v) => v === "" || /^https?:\/\/\S+$/i.test(v), "Base URL must start with http:// or https://"),
 	customName: z.string().trim().max(100),
 	dictationLanguage: z.string().trim().min(2).max(20),
+	dictationEngine: z.enum(["deepgram", "whisper"]),
 	maxQuestions: z.number().int().min(1).max(12).nullable(),
 });
 
@@ -344,10 +347,18 @@ export interface CredentialStatus {
 	hint: string;
 }
 
+export interface WhisperStatus {
+	/** The whisper-server binary is present (bundled with the desktop app, or found on PATH). */
+	available: boolean;
+	/** The speech model has been downloaded into the data folder. */
+	modelDownloaded: boolean;
+}
+
 export interface SettingsView {
 	settings: Settings;
 	credentials: Record<string, CredentialStatus>;
 	dataDir: string;
+	whisper: WhisperStatus;
 }
 
 export const USAGE_TASKS = ["extract", "plan", "interview", "draft", "revise", "tighten", "audit", "chat", "review", "test"] as const;

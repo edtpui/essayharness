@@ -1,0 +1,253 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createWriteStream, existsSync } from "node:fs";
+import { mkdir, rename, rm, stat } from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { WhisperStatus } from "@/lib/types";
+import { HttpError } from "./errors";
+import { dataDir } from "./store";
+
+/* Local dictation: a whisper.cpp server run as a child of this process.
+ *
+ * The binary is a plain console program spawned with its window hidden, so
+ * it never appears in the macOS Dock or menu bar or as a Windows window.
+ * It binds to 127.0.0.1 on an ephemeral port, loads the model once, and
+ * transcribes the short PCM segments the dictation UI posts here. Audio
+ * exists only in memory and in the request to that loopback server; it is
+ * never written to disk and never leaves this computer.
+ *
+ * The model is not bundled. It downloads on demand into the data folder
+ * (models/ggml-base.bin) and its SHA-256 is checked against the pinned
+ * hash automatically, so a truncated or corrupted download is rejected
+ * without the user ever seeing a checksum. */
+
+const MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+const MODEL_SHA256 = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
+const MODEL_FILE = "ggml-base.bin";
+
+export function whisperBinaryName(platform = process.platform, arch = process.arch): string {
+	return `whisper-server-${platform}-${arch}${platform === "win32" ? ".exe" : ""}`;
+}
+
+/** Where the whisper-server binary lives, or null when this install has none. */
+export function whisperBinaryPath(): string | null {
+	const file = whisperBinaryName();
+	const candidates: string[] = [];
+	if (process.env.SE_WHISPER_BIN?.trim()) candidates.push(process.env.SE_WHISPER_BIN.trim());
+	if (process.env.SE_WHISPER_DIR?.trim()) candidates.push(path.join(process.env.SE_WHISPER_DIR.trim(), file));
+	candidates.push(path.join(process.cwd(), "whisper-bin", file));
+	for (const candidate of candidates) if (existsSync(candidate)) return candidate;
+	// Source installs: a whisper-server on PATH is good enough.
+	const plain = process.platform === "win32" ? "whisper-server.exe" : "whisper-server";
+	for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+		if (!dir) continue;
+		const candidate = path.join(dir, plain);
+		if (existsSync(candidate)) return candidate;
+	}
+	return null;
+}
+
+export function modelPath(): string {
+	return path.join(dataDir(), "models", MODEL_FILE);
+}
+
+export function modelDownloaded(): boolean {
+	return existsSync(modelPath());
+}
+
+export function whisperStatus(): WhisperStatus & { download: DownloadState | null } {
+	return {
+		available: whisperBinaryPath() !== null,
+		modelDownloaded: modelDownloaded(),
+		download: downloadState.active || downloadState.error ? { ...downloadState } : null,
+	};
+}
+
+/* ---------- model download ---------- */
+
+interface DownloadState {
+	active: boolean;
+	received: number;
+	total: number;
+	error: string;
+}
+
+const downloadState: DownloadState = { active: false, received: 0, total: 0, error: "" };
+
+export async function startModelDownload(): Promise<void> {
+	if (downloadState.active || modelDownloaded()) return;
+	downloadState.active = true;
+	downloadState.received = 0;
+	downloadState.total = 0;
+	downloadState.error = "";
+	try {
+		await mkdir(path.dirname(modelPath()), { recursive: true });
+		const res = await fetch(MODEL_URL, { redirect: "follow" });
+		if (!res.ok || !res.body) throw new Error(`Model download failed (${res.status})`);
+		downloadState.total = Number(res.headers.get("content-length") ?? 0);
+		const part = `${modelPath()}.part`;
+		const hash = createHash("sha256");
+		const body = res.body as ReadableStream<Uint8Array>;
+		async function* chunks() {
+			const reader = body.getReader();
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) return;
+				hash.update(value);
+				downloadState.received += value.byteLength;
+				yield Buffer.from(value);
+			}
+		}
+		await pipeline(Readable.from(chunks()), createWriteStream(part));
+		if (hash.digest("hex") !== MODEL_SHA256) {
+			await rm(part, { force: true });
+			throw new Error("The downloaded model failed its integrity check and was discarded. Try again.");
+		}
+		await rename(part, modelPath());
+	} catch (err) {
+		downloadState.error = err instanceof Error ? err.message : String(err);
+	} finally {
+		downloadState.active = false;
+	}
+}
+
+/* ---------- the sidecar process ---------- */
+
+let child: ChildProcess | null = null;
+let childPort: number | null = null;
+let starting: Promise<number> | null = null;
+let exitHookInstalled = false;
+
+function freePort(): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const probe = net.createServer();
+		probe.once("error", reject);
+		probe.listen(0, "127.0.0.1", () => {
+			const address = probe.address();
+			const port = typeof address === "object" && address ? address.port : 0;
+			probe.close(() => resolve(port));
+		});
+	});
+}
+
+async function waitForServer(port: number, timeoutMs = 60_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) });
+			await res.arrayBuffer();
+			return;
+		} catch {
+			if (Date.now() > deadline) throw new HttpError(502, "The local dictation engine did not start. Try again.");
+			if (!child) throw new HttpError(502, "The local dictation engine stopped while starting.");
+			await new Promise((r) => setTimeout(r, 250));
+		}
+	}
+}
+
+/** Starts whisper-server if needed and returns its loopback port. */
+export async function ensureWhisperServer(): Promise<number> {
+	if (child && childPort && !child.killed) return childPort;
+	if (starting) return starting;
+	starting = (async () => {
+		const binary = whisperBinaryPath();
+		if (!binary) throw new HttpError(400, "Local dictation is not available in this install. It ships with the desktop app.");
+		if (!modelDownloaded()) throw new HttpError(400, "Download the local dictation model first (Settings, or the prompt beside the Dictate button).");
+		const port = await freePort();
+		const proc = spawn(binary, ["-m", modelPath(), "--host", "127.0.0.1", "--port", String(port)], {
+			windowsHide: true,
+			stdio: process.env.NODE_ENV === "production" ? "ignore" : "inherit",
+		});
+		child = proc;
+		childPort = port;
+		proc.once("exit", () => {
+			if (child === proc) {
+				child = null;
+				childPort = null;
+			}
+		});
+		proc.once("error", () => {
+			if (child === proc) {
+				child = null;
+				childPort = null;
+			}
+		});
+		if (!exitHookInstalled) {
+			exitHookInstalled = true;
+			const killChild = () => {
+				try {
+					child?.kill();
+				} catch {
+					// already gone
+				}
+			};
+			process.once("exit", killChild);
+			// A bare signal death skips the exit hook; kill the sidecar there
+			// too, then let the signal proceed if nothing else handles it.
+			for (const sig of ["SIGTERM", "SIGINT"] as const) {
+				process.on(sig, () => {
+					killChild();
+					if (process.listenerCount(sig) <= 1) process.kill(process.pid, sig);
+				});
+			}
+		}
+		await waitForServer(port);
+		return port;
+	})();
+	try {
+		return await starting;
+	} finally {
+		starting = null;
+	}
+}
+
+/* ---------- transcription ---------- */
+
+/** Wraps raw 16-bit mono PCM in a WAV container whisper-server can read. */
+export function pcmToWav(pcm: Buffer, sampleRate: number): Buffer {
+	const header = Buffer.alloc(44);
+	header.write("RIFF", 0);
+	header.writeUInt32LE(36 + pcm.length, 4);
+	header.write("WAVE", 8);
+	header.write("fmt ", 12);
+	header.writeUInt32LE(16, 16);
+	header.writeUInt16LE(1, 20); // PCM
+	header.writeUInt16LE(1, 22); // mono
+	header.writeUInt32LE(sampleRate, 24);
+	header.writeUInt32LE(sampleRate * 2, 28); // byte rate
+	header.writeUInt16LE(2, 32); // block align
+	header.writeUInt16LE(16, 34); // bits per sample
+	header.write("data", 36);
+	header.writeUInt32LE(pcm.length, 40);
+	return Buffer.concat([header, pcm]);
+}
+
+/** Transcribes one segment of 16-bit mono PCM with the local engine. */
+export async function transcribePcm(pcm: Buffer, sampleRate: number, language: string): Promise<string> {
+	const port = await ensureWhisperServer();
+	const form = new FormData();
+	form.append("file", new Blob([new Uint8Array(pcmToWav(pcm, sampleRate))], { type: "audio/wav" }), "segment.wav");
+	form.append("response_format", "json");
+	if (language && language !== "auto") form.append("language", language);
+	let res: Response;
+	try {
+		res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: AbortSignal.timeout(180_000) });
+	} catch {
+		throw new HttpError(502, "The local dictation engine did not answer. It may have stopped; try again.");
+	}
+	if (!res.ok) throw new HttpError(502, `The local dictation engine returned an error (${res.status}).`);
+	const data = (await res.json().catch(() => ({}))) as { text?: string };
+	return (data.text ?? "").trim();
+}
+
+/** Model size on disk, for status displays. */
+export async function modelSize(): Promise<number> {
+	try {
+		return (await stat(modelPath())).size;
+	} catch {
+		return 0;
+	}
+}

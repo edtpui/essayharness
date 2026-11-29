@@ -40,12 +40,22 @@ export function useApp(): AppState {
 	return ctx;
 }
 
-/** What dictation needs to know: the language, and whether a Deepgram key exists. */
-export function useDictationSettings(): { language: string; ready: boolean; known: boolean } {
+/** What dictation needs to know: the language, the chosen engine, and whether that engine is ready. */
+export function useDictationSettings(): {
+	language: string;
+	engine: "deepgram" | "whisper";
+	deepgramReady: boolean;
+	whisperAvailable: boolean;
+	whisperModelReady: boolean;
+	known: boolean;
+} {
 	const { view } = useApp();
 	return {
 		language: view?.settings.dictationLanguage ?? "en",
-		ready: view ? (view.credentials.deepgram?.source ?? "none") !== "none" : false,
+		engine: view?.settings.dictationEngine ?? "whisper",
+		deepgramReady: view ? (view.credentials.deepgram?.source ?? "none") !== "none" : false,
+		whisperAvailable: view?.whisper.available ?? false,
+		whisperModelReady: view?.whisper.modelDownloaded ?? false,
 		known: view !== null,
 	};
 }
