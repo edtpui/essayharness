@@ -43,8 +43,13 @@ jobs:
 
       - run: npm ci
 
+      # Builds the local dictation engine (whisper.cpp, static CPU-only
+      # binaries for this runner's OS) into whisper-bin/, which
+      # electron-builder ships as resources/whisper.
+      - run: node scripts/build-whisper.mjs
+
       # Builds the Next.js standalone server (SE_STANDALONE=1), stages it
-      # into dist-app/, and runs electron-builder for the current OS:
+    # into dist-app/, and runs electron-builder for the current OS:
       # NSIS .exe on Windows, .dmg (x64 and arm64) on macOS.
       - run: npm run dist
 
