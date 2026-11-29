@@ -12,7 +12,7 @@
 // `npm run dist` and `npm run pack` build with SE_STANDALONE=1 and then run
 // this script; calling it directly fails if the standalone build is missing.
 
-import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,25 @@ if (existsSync(path.join(root, "public"))) {
 const stagedModules = path.join(out, "server", "node_modules");
 if (existsSync(stagedModules)) {
 	await rename(stagedModules, path.join(out, "deps"));
+}
+
+// Turbopack externalizes some server packages under hashed alias names
+// (for example "unpdf-<hash>") and the built server imports them by that
+// alias. In a source checkout the alias is a symlink in .next/node_modules
+// pointing at the real package, but the standalone copy drops it, so the
+// packaged server dies with ERR_MODULE_NOT_FOUND the first time such a
+// package is used (PDF upload hit exactly this). Restage every alias as a
+// real copy of its package inside deps/, which ships as
+// resources/node_modules where Node's walk-up lookup finds it.
+const aliasDir = path.join(root, ".next", "node_modules");
+if (existsSync(aliasDir) && existsSync(path.join(out, "deps"))) {
+	for (const name of await readdir(aliasDir)) {
+		const dest = path.join(out, "deps", name);
+		if (!existsSync(dest)) {
+			await cp(path.join(aliasDir, name), dest, { recursive: true, dereference: true });
+			console.log(`Staged the Turbopack external alias ${name} into deps/.`);
+		}
+	}
 }
 
 await cp(path.join(root, "electron", "main.mjs"), path.join(out, "electron", "main.mjs"));
