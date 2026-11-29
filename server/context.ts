@@ -65,11 +65,15 @@ export function renderProfile(p: Profile): string {
 
 export function renderBrief(essay: Essay): string {
 	const lines = [
-		essay.scholarship.trim() ? `Scholarship or program: ${essay.scholarship.trim()}` : "",
+		essay.scholarship.trim() ? `Application or program: ${essay.scholarship.trim()}` : "",
 		`Essay: ${essay.title.trim()}`,
 		`Prompt:\n${essay.prompt.trim()}`,
 		`Length limit: ${formatLimit(essay.limit)}`,
-		essay.criteria.trim() ? `Selection criteria and values:\n${essay.criteria.trim()}` : "",
+		essay.criteria.trim()
+			? `Selection criteria and values:\n${essay.criteria.trim()}`
+			: essay.criteriaResearch
+				? "Selection criteria and values: not provided. The applicant asked you to research them yourself: work them out from what you know about this application or program, present them to the applicant in the chat and get their confirmation before you rely on them, and if you cannot identify them, ask the applicant to provide them. Never invent criteria."
+				: "",
 		essay.notes.trim() ? `The applicant's notes for this essay:\n${essay.notes.trim()}` : "",
 	].filter(Boolean);
 	return `<essay_brief>\n${lines.join("\n\n")}\n</essay_brief>`;

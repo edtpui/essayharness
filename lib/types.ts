@@ -263,6 +263,7 @@ export const EssaySchema = z.object({
 	prompt: z.string(),
 	limit: LimitSchema.nullable().default(null),
 	criteria: z.string().default(""),
+	criteriaResearch: z.boolean().default(false),
 	notes: z.string().default(""),
 	plan: PlanSchema.nullable().default(null),
 	selectedAngle: z.number().int().default(0),
@@ -279,6 +280,7 @@ export const EssayBriefInputSchema = z.object({
 	prompt: z.string().trim().min(1, "Paste the essay prompt").max(10000),
 	limit: LimitSchema.nullable(),
 	criteria: z.string().max(10000),
+	criteriaResearch: z.boolean().default(false),
 	notes: z.string().max(10000),
 });
 export type EssayBriefInput = z.infer<typeof EssayBriefInputSchema>;

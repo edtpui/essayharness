@@ -64,6 +64,7 @@ function trimBrief(input: EssayBriefInput): EssayBriefInput {
 		prompt: input.prompt.trim(),
 		limit: input.limit,
 		criteria: input.criteria.trim(),
+		criteriaResearch: input.criteriaResearch,
 		notes: input.notes.trim(),
 	};
 }

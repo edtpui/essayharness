@@ -4,6 +4,7 @@ import { createEntry, deleteEntry, extractEntry } from "@/server/bank";
 import { entries, essays, experiences, saveSettings } from "@/server/db";
 import { HttpError, LlmError } from "@/server/errors";
 import { auditEssay, createEssay, generateVersion, planEssay, saveManualVersion, selectAngle } from "@/server/essays";
+import { renderBrief } from "@/server/context";
 import { generateInterview } from "@/server/interview";
 import { stopRun } from "@/server/runs";
 import { usageSummary } from "@/server/usage";
@@ -142,6 +143,7 @@ test("planning proposes angles and asks about the gaps", async () => {
 		prompt: "Tell us about a time you took responsibility.",
 		limit: { unit: "words", value: 8 },
 		criteria: "Leadership, service",
+		criteriaResearch: false,
 		notes: "",
 	});
 	essayId = essay.id;
@@ -269,9 +271,20 @@ test("usage is recorded for every model call", async () => {
 	assert.ok(usage.byTask.plan && usage.byTask.draft && usage.byTask.extract);
 });
 
+test("criteria research: the flag is stored and the brief tells the model to research and confirm", async () => {
+	const essay = await createEssay({ title: "Research my criteria", scholarship: "Common App", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: true, notes: "" });
+	assert.equal(essay.criteriaResearch, true);
+	const brief = renderBrief(essay);
+	assert.match(brief, /research them yourself/);
+	assert.match(brief, /Never invent criteria/);
+	const plain = await createEssay({ title: "No research", scholarship: "", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: false, notes: "" });
+	assert.equal(plain.criteriaResearch, false);
+	assert.doesNotMatch(renderBrief(plain), /research them yourself/);
+});
+
 test("chat: a conversation plans, keeps new facts, drafts from them and revises", async () => {
 	const { chatTurn } = await import("@/server/chat");
-	const essay = await createEssay({ title: "Chat essay", scholarship: "", prompt: "Why do you deserve this award?", limit: null, criteria: "", notes: "" });
+	const essay = await createEssay({ title: "Chat essay", scholarship: "", prompt: "Why do you deserve this award?", limit: null, criteria: "", criteriaResearch: false, notes: "" });
 	const events: string[] = [];
 	const deltas: string[] = [];
 	const emit = (e: { type: string; text?: string }) => {
@@ -319,7 +332,7 @@ test("chat: a conversation plans, keeps new facts, drafts from them and revises"
 
 test("chat: the message is saved even when the model call fails", async () => {
 	const { chatTurn } = await import("@/server/chat");
-	const essay = await createEssay({ title: "Failing", scholarship: "", prompt: "Prompt", limit: null, criteria: "", notes: "" });
+	const essay = await createEssay({ title: "Failing", scholarship: "", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: false, notes: "" });
 	const original = scripted;
 	server.respond(() => ({ status: 503, json: { error: { message: "down" } } }));
 	try {

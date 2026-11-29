@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.4.1"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.4.2"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edtpui/essayharness?style=flat-square" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/edtpui/essayharness/releases"><img src="https://img.shields.io/github/downloads/edtpui/essayharness/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/edtpui/essayharness/stargazers"><img src="https://img.shields.io/github/stars/edtpui/essayharness?style=flat-square" alt="GitHub stars"></a>
@@ -56,12 +56,12 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 | Platform | Get it |
 | --- | --- |
-| Windows | [EssayHarness.Setup.0.4.1.exe](https://github.com/edtpui/essayharness/releases/download/v0.4.1/EssayHarness.Setup.0.4.1.exe) |
-| macOS (Apple Silicon) | [EssayHarness-0.4.1-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.1/EssayHarness-0.4.1-arm64.dmg) |
-| macOS (Intel) | [EssayHarness-0.4.1.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.1/EssayHarness-0.4.1.dmg) |
-| Docker | `docker pull ghcr.io/edtpui/essayharness:0.4.1` |
+| Windows | [EssayHarness.Setup.0.4.2.exe](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness.Setup.0.4.2.exe) |
+| macOS (Apple Silicon) | [EssayHarness-0.4.2-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness-0.4.2-arm64.dmg) |
+| macOS (Intel) | [EssayHarness-0.4.2.dmg](https://github.com/edtpui/essayharness/releases/download/v0.4.2/EssayHarness-0.4.2.dmg) |
+| Docker | `docker pull ghcr.io/edtpui/essayharness:0.4.2` |
 
-Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.4.1 release](https://github.com/edtpui/essayharness/releases/tag/v0.4.1) for details.
+Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.4.2 release](https://github.com/edtpui/essayharness/releases/tag/v0.4.2) for details.
 
 ### First launch on macOS
 

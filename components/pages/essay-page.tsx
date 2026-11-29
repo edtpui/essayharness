@@ -432,7 +432,7 @@ function BriefView({ essay }: { essay: Essay }) {
 	return (
 		<div className="panel px-3 py-3 text-sm">
 			<p className="whitespace-pre-wrap">{essay.prompt}</p>
-			{(essay.criteria || essay.notes) && (
+			{(essay.criteria || essay.notes || (essay.criteriaResearch && !essay.criteria)) && (
 				<>
 					<button type="button" className="text-button mt-1" onClick={() => setOpen((o) => !o)}>
 						<ChevronIcon open={open} width={12} height={12} />
@@ -444,6 +444,12 @@ function BriefView({ essay }: { essay: Essay }) {
 								<div>
 									<p className="text-xs font-medium text-muted">Selection criteria</p>
 									<p className="whitespace-pre-wrap">{essay.criteria}</p>
+								</div>
+							)}
+							{essay.criteriaResearch && !essay.criteria && (
+								<div>
+									<p className="text-xs font-medium text-muted">Selection criteria</p>
+									<p className="whitespace-pre-wrap">Not provided. The coach will research them in the chat and ask you to confirm them.</p>
 								</div>
 							)}
 							{essay.notes && (
