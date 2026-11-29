@@ -14,17 +14,43 @@
   <strong>Your essays, written from your own stories, in your own voice, on your own machine.</strong>
 </p>
 
-Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a scholarship essay, a personal statement, or any other application, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
+Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a Common App essay, a scholarship essay, a personal statement, or any other application, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
 
 Your own API keys, dictation streamed straight from your browser, plain-file local storage, and an agent that asks questions instead of guessing.
 
 **Why experiences win essays**
 
-Grades and activity lists tell a committee what you have done. The essay is where they decide who you are, and it is judged on character: how you respond to a setback, what you notice, how you treat people. That only comes through in specific moments from your own life, told in your own words. It is also exactly what a language model cannot invent for you. Asked to write from nothing, it produces a smooth essay that could belong to anyone, and readers can tell.
+Grades and activity lists tell an admissions reader or a scholarship committee what you have done. The essay is where they decide who you are, and it is judged on character: how you respond to a setback, what you notice, how you treat people. That only comes through in specific moments from your own life, told in your own words. It is also exactly what a language model cannot invent for you. Asked to write from nothing, it produces a smooth essay that could belong to anyone, and readers can tell.
 
 **How EssayHarness matches story to prompt**
 
-Your bank stores each experience with the qualities it shows: skills, outcomes, reflections, the people in it. Paste a prompt and the agent reads it against the whole bank, then proposes two or three angles, each built on the specific experiences that fit it. The match is the point: the right story for a question about failure is rarely your biggest win, and the agent looks for the story that answers the question, not the most impressive one. If the best angle is missing a piece, it asks you for it instead of making it up, and your answer joins the bank for every essay after.
+Your bank stores each experience with the qualities it shows: skills, outcomes, reflections, the people in it. Paste a prompt and the agent reads it against the whole bank, then proposes two or three angles, each built on the specific experiences that fit it. The match is the point: the right story for a Common App question about failure is rarely your biggest win, and the agent looks for the story that answers the question, not the most impressive one. If the best angle is missing a piece, it asks you for it instead of making it up, and your answer joins the bank for every essay after.
+
+## Why EssayHarness
+
+- **Grounded, not generated.** Drafts are built only from your bank and your answers. A built-in fact check lists anything a draft claims that your material doesn't support.
+- **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day.
+- **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama and nothing but dictation leaves the machine.
+- **Open source, no subscription.** Comparable tools are hosted services that store your stories on their servers and charge by the month. EssayHarness is open source (AGPL-3.0), free to download, and the only ongoing cost is your own model key, if you use one.
+- **One bank, every application.** Tell a story once and reuse it across your Common App essay, scholarship applications, personal statements, and any other prompt that asks for it.
+- **25+ model providers.** Claude, OpenAI, Gemini, OpenRouter, and many more, plus any OpenAI-compatible endpoint.
+
+## How it works
+
+<p align="center">
+  <img src="docs/assets/flow.svg" alt="Capture, bank, draft" width="100%">
+</p>
+
+1. **Capture.** Talk through a story (or type, or import a résumé or past essay as `.txt`, `.md` or `.pdf`). Every note is saved first, then sorted in the background into **experiences**: what happened, what you did, outcomes, reflections, skills shown, people, and short quotes in your own words. *Interview me* asks about the themes your bank is missing (setbacks, leadership, service, goals, background…).
+   **Upload essays and stories** (`.docx`, `.pdf`, `.txt`, `.md`, up to 20 at once, or drag them in): each is added to the bank and gets a candid review from the coach — what works, what's weak, how to strengthen it, and which prompts it could answer.
+2. **Experience bank.** Review and correct everything the agent extracted. Essays only use what's in the bank and in your answers, so fixing a wrong detail here fixes every future draft. *About you* holds facts every essay can use.
+   **Graph** shows every experience linked by the qualities and people they share, the essays that use them and the documents they came from. Zoom, pan, filter, search, and click a node to see its connections.
+3. **Essays.** Paste the prompt, the length limit and the criteria, then work on the essay in a **chat**: tell it stories, details you forgot, or what to change, by dictation or typing. Each message is kept, saved to your bank when it says something about you, and the coach replies and plans, drafts, revises or fact-checks as needed. The draft panel beside the chat always shows the current version.
+   - **Plan:** the agent proposes two or three angles, outlines them against specific experiences, and lists the **gap questions** the essay needs answered.
+   - **Questions:** answer by dictation or typing; answers go into the bank too. Re-plan to let it check for anything else.
+   - **Draft:** streamed live, in your voice (it uses your quotes, dictated notes and any writing samples you mark), within the limit.
+   - **Revise** in your own words ("open with the night shift"), **Cut to limit**, **Edit** by hand, and **Check facts**, which lists anything in the draft your material doesn't support and highlights it.
+   Every version is kept.
 
 ## Download
 
@@ -54,32 +80,6 @@ xattr -dr com.apple.quarantine /Applications/EssayHarness.app
 ```
 
 Then launch the app normally. A fresh download of a new version is quarantined again, so repeat one of these two routes for each new release until the builds are signed and notarized.
-
-## Why EssayHarness
-
-- **Grounded, not generated.** Drafts are built only from your bank and your answers. A built-in fact check lists anything a draft claims that your material doesn't support.
-- **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day.
-- **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama and nothing but dictation leaves the machine.
-- **Open source, no subscription.** Comparable tools are hosted services that store your stories on their servers and charge by the month. EssayHarness is open source (AGPL-3.0), free to download, and the only ongoing cost is your own model key, if you use one.
-- **One bank, every application.** Tell a story once and reuse it across every scholarship, personal statement, and application prompt that asks for it.
-- **25+ model providers.** Claude, OpenAI, Gemini, OpenRouter, and many more, plus any OpenAI-compatible endpoint.
-
-## How it works
-
-<p align="center">
-  <img src="docs/assets/flow.svg" alt="Capture, bank, draft" width="100%">
-</p>
-
-1. **Capture.** Talk through a story (or type, or import a résumé or past essay as `.txt`, `.md` or `.pdf`). Every note is saved first, then sorted in the background into **experiences**: what happened, what you did, outcomes, reflections, skills shown, people, and short quotes in your own words. *Interview me* asks about the themes your bank is missing (setbacks, leadership, service, goals, background…).
-   **Upload essays and stories** (`.docx`, `.pdf`, `.txt`, `.md`, up to 20 at once, or drag them in): each is added to the bank and gets a candid review from the coach — what works, what's weak, how to strengthen it, and which prompts it could answer.
-2. **Experience bank.** Review and correct everything the agent extracted. Essays only use what's in the bank and in your answers, so fixing a wrong detail here fixes every future draft. *About you* holds facts every essay can use.
-   **Graph** shows every experience linked by the qualities and people they share, the essays that use them and the documents they came from. Zoom, pan, filter, search, and click a node to see its connections.
-3. **Essays.** Paste the prompt, the length limit and the criteria, then work on the essay in a **chat**: tell it stories, details you forgot, or what to change, by dictation or typing. Each message is kept, saved to your bank when it says something about you, and the coach replies and plans, drafts, revises or fact-checks as needed. The draft panel beside the chat always shows the current version.
-   - **Plan:** the agent proposes two or three angles, outlines them against specific experiences, and lists the **gap questions** the essay needs answered.
-   - **Questions:** answer by dictation or typing; answers go into the bank too. Re-plan to let it check for anything else.
-   - **Draft:** streamed live, in your voice (it uses your quotes, dictated notes and any writing samples you mark), within the limit.
-   - **Revise** in your own words ("open with the night shift"), **Cut to limit**, **Edit** by hand, and **Check facts**, which lists anything in the draft your material doesn't support and highlights it.
-   Every version is kept.
 
 ## Run it from source
 
