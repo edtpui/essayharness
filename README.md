@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.6.0"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.6.1"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edtpui/essayharness?style=flat-square" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/edtpui/essayharness/releases"><img src="https://img.shields.io/github/downloads/edtpui/essayharness/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/edtpui/essayharness/stargazers"><img src="https://img.shields.io/github/stars/edtpui/essayharness?style=flat-square" alt="GitHub stars"></a>
@@ -59,13 +59,17 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 *One application, three questions. Each question has its own plan, gap questions and drafts, with its own length limit, and all of them are worked on in the one chat. The coach sees every question and draft in the application, so it will not build two answers on the same story.*
 
+![The applications list](docs/images/essays-list.png)
+
+*The applications list: scholarships, admissions essays, a club presidency, a research statement, and co-op cover questions, all in flight at once.*
+
 ![The story graph](docs/images/story-graph.png)
 
-*The story graph: your experiences, the qualities and people they share, and the applications drawing on them.*
+*The story graph at full size: 120 experiences linked by the qualities and people they share, with the 16 applications drawing on them. Labels only appear where they fit, and nodes glow in their category colour.*
 
 ![The experience bank](docs/images/experience-bank.png)
 
-*The experience bank. Every story is a plain file on your computer, readable without the app.*
+*The experience bank, 120 stories in. Every story is a plain file on your computer, readable without the app.*
 
 ![Local dictation settings](docs/images/dictation-settings.png)
 
@@ -77,12 +81,12 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 | Platform | Get it |
 | --- | --- |
-| Windows | [EssayHarness.Setup.0.6.0.exe](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness.Setup.0.6.0.exe) |
-| macOS (Apple Silicon) | [EssayHarness-0.6.0-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness-0.6.0-arm64.dmg) |
-| macOS (Intel) | [EssayHarness-0.6.0.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness-0.6.0.dmg) |
-| Docker | `docker pull ghcr.io/edtpui/essayharness:0.6.0` |
+| Windows | [EssayHarness.Setup.0.6.1.exe](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness.Setup.0.6.1.exe) |
+| macOS (Apple Silicon) | [EssayHarness-0.6.1-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness-0.6.1-arm64.dmg) |
+| macOS (Intel) | [EssayHarness-0.6.1.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness-0.6.1.dmg) |
+| Docker | `docker pull ghcr.io/edtpui/essayharness:0.6.1` |
 
-Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.0 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.0) for details.
+Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.1 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.1) for details.
 
 The app checks for new versions itself: when one is out, a notice appears at the top of the app with a download button, and the desktop app downloads the installer and offers to open it when it arrives. You can check by hand any time in **Settings**, under Updates. Installing an update keeps your experience bank, essays, and settings.
 

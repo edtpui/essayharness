@@ -20,6 +20,28 @@ const KIND_LABEL: Record<GraphNodeKind, string> = {
 
 const RADIUS: Record<GraphNodeKind, number> = { experience: 9, skill: 5, person: 5, essay: 11, document: 7 };
 
+/** A node's radius in graph units: bigger for busier nodes. The layout's
+ * collision force works from these, so dots cannot sit on each other. */
+function radiusOf(node: GraphNode, degree: number): number {
+	return RADIUS[node.kind] * Math.min(2.1, 0.85 + 0.28 * Math.sqrt(degree));
+}
+
+/** The soft halo behind a node, LearnHarness-style: a radial gradient in
+ * the node's own colour, fading to nothing. */
+function glowId(node: GraphNode): string {
+	if (node.kind === "experience") return `glow-cat-${node.category ?? "other"}`;
+	if (node.kind === "person") return "glow-warn";
+	if (node.kind === "document") return "glow-muted";
+	return "glow-accent";
+}
+
+const GLOW_DEFS: { id: string; color: string }[] = [
+	...CATEGORIES.map((c) => ({ id: `glow-cat-${c}`, color: `var(--color-cat-${c})` })),
+	{ id: "glow-accent", color: "var(--color-accent)" },
+	{ id: "glow-warn", color: "var(--color-warn)" },
+	{ id: "glow-muted", color: "var(--color-muted)" },
+];
+
 interface View {
 	x: number;
 	y: number;
@@ -51,7 +73,15 @@ export function GraphPage() {
 			if (entry) setBox({ width: Math.max(1, entry.contentRect.width), height: Math.max(1, entry.contentRect.height) });
 		});
 		observer.observe(el);
-		return () => observer.disconnect();
+		// Wheel-zooming the graph must not scroll the page behind it. React's
+		// onWheel cannot preventDefault (it is registered passive), so a
+		// native non-passive listener does that part.
+		const stopScroll = (e: WheelEvent) => e.preventDefault();
+		el.addEventListener("wheel", stopScroll, { passive: false });
+		return () => {
+			observer.disconnect();
+			el.removeEventListener("wheel", stopScroll);
+		};
 	}, [graph]);
 
 	useEffect(() => {
@@ -95,9 +125,15 @@ export function GraphPage() {
 	// nodes can be dragged and the rest of the graph reacts.
 	useEffect(() => {
 		const ids = visible.nodes.map((n) => n.id);
-		const size = Math.max(900, Math.sqrt(ids.length) * 160);
-		const seed = forceLayout(ids, visible.edges, size);
-		simRef.current = createForceSimulation(ids, visible.edges, size, seed);
+		const degree = new Map<string, number>();
+		for (const e of visible.edges) {
+			degree.set(e.source, (degree.get(e.source) ?? 0) + 1);
+			degree.set(e.target, (degree.get(e.target) ?? 0) + 1);
+		}
+		const radii = new Map(visible.nodes.map((n) => [n.id, radiusOf(n, degree.get(n.id) ?? 0)]));
+		const size = Math.max(1000, Math.sqrt(ids.length) * 200);
+		const seed = forceLayout(ids, visible.edges, size, radii);
+		simRef.current = createForceSimulation(ids, visible.edges, size, seed, radii);
 		simActive.current = true;
 		centerTarget.current = null;
 		setPositions(seed);
@@ -235,10 +271,74 @@ export function GraphPage() {
 		return c;
 	}, [graph]);
 
-	// Graph units per screen pixel: sizes below are in pixels times this.
+	// Graph units per screen pixel.
 	const labelScale = Math.max(view.w / box.width, view.h / box.height);
-	// Obsidian-style: when zoomed far out, only well-connected nodes keep labels.
-	const zoomedOut = labelScale > 1.9;
+	// Node and text sizes scale with the square root of the zoom, Obsidian-
+	// style: zooming out shrinks dots and type instead of letting them pile
+	// up at a fixed screen size, and zooming in grows them gently.
+	const zoomComp = Math.sqrt(labelScale);
+
+	/* Which labels get drawn, decided in screen space: candidates are taken
+	 * in priority order (focused and found nodes first, then essays and
+	 * experiences by how connected they are) and a label is placed only if
+	 * its rectangle clears every other node body and every label already
+	 * placed. The rest are left off rather than overlapped. */
+	const placedLabels = useMemo(() => {
+		const placed = new Map<string, { text: string; font: number }>();
+		const scale = labelScale;
+		const offsetX = (box.width * scale - view.w) / 2;
+		const offsetY = (box.height * scale - view.h) / 2;
+		interface Rect {
+			x: number;
+			y: number;
+			w: number;
+			h: number;
+		}
+		const hits = (a: Rect, b: Rect) => a.x < b.x + b.w + 2 && a.x + a.w + 2 > b.x && a.y < b.y + b.h + 2 && a.y + a.h + 2 > b.y;
+		const bodies: { id: string; rect: Rect }[] = [];
+		const screenPos = new Map<string, { x: number; y: number; r: number }>();
+		for (const n of visible.nodes) {
+			const p = positions.get(n.id);
+			if (!p) continue;
+			const sx = (p.x - view.x + offsetX) / scale;
+			const sy = (p.y - view.y + offsetY) / scale;
+			const r = (radiusOf(n, neighbors.get(n.id)?.size ?? 0) * zoomComp) / scale;
+			screenPos.set(n.id, { x: sx, y: sy, r });
+			bodies.push({ id: n.id, rect: { x: sx - r, y: sy - r, w: r * 2, h: r * 2 } });
+		}
+		const maxChars = labelScale > 3 ? 22 : labelScale > 2 ? 28 : 34;
+		const candidates = visible.nodes
+			.map((n) => {
+				const degree = neighbors.get(n.id)?.size ?? 0;
+				const score =
+					(focusSet?.has(n.id) ? 1000 : 0) +
+					(matches?.has(n.id) ? 500 : 0) +
+					(n.kind === "essay" ? 100 : n.kind === "experience" ? 50 : n.kind === "document" ? 25 : 0) +
+					degree;
+				return { n, score };
+			})
+			.filter(({ n }) => {
+				if (focusSet?.has(n.id) || matches?.has(n.id)) return true;
+				if (n.kind === "skill" || n.kind === "person") return labelScale <= 1.6;
+				return true;
+			})
+			.sort((a, b) => b.score - a.score);
+		const labelRects: Rect[] = [];
+		for (const { n } of candidates) {
+			const s = screenPos.get(n.id);
+			if (!s) continue;
+			if (s.x < -80 || s.y < -30 || s.x > box.width + 40 || s.y > box.height + 30) continue;
+			const base = n.kind === "experience" || n.kind === "essay" ? 12 : 10.5;
+			const fontPx = base / zoomComp;
+			const text = n.label.length > maxChars ? `${n.label.slice(0, maxChars - 1)}…` : n.label;
+			const rect: Rect = { x: s.x + s.r + 3, y: s.y - fontPx * 0.62, w: text.length * fontPx * 0.52, h: fontPx * 1.3 };
+			if (labelRects.some((r) => hits(rect, r))) continue;
+			if (bodies.some((b) => b.id !== n.id && hits(rect, b.rect))) continue;
+			labelRects.push(rect);
+			placed.set(n.id, { text, font: base * zoomComp });
+		}
+		return placed;
+	}, [positions, visible, neighbors, focusSet, matches, view, box, labelScale, zoomComp]);
 
 	return (
 		<>
@@ -262,6 +362,9 @@ export function GraphPage() {
 								</label>
 							))}
 							<TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find…" className="h-8 max-w-48" aria-label="Find in graph" />
+							<Button size="sm" onClick={() => fitView(positions)}>
+								Fit view
+							</Button>
 						</div>
 						<div className="relative h-[calc(100vh-15rem)] min-h-[420px] overflow-hidden panel">
 							{!graph && <p className="p-4 text-sm text-muted">Loading…</p>}
@@ -276,6 +379,15 @@ export function GraphPage() {
 								role="img"
 								aria-label="Experience graph"
 							>
+								<defs>
+									{GLOW_DEFS.map((g) => (
+										<radialGradient key={g.id} id={g.id}>
+											<stop offset="0%" style={{ stopColor: g.color }} stopOpacity={0.5} />
+											<stop offset="55%" style={{ stopColor: g.color }} stopOpacity={0.15} />
+											<stop offset="100%" style={{ stopColor: g.color }} stopOpacity={0} />
+										</radialGradient>
+									))}
+								</defs>
 								<g>
 									{visible.edges.map((e, i) => {
 										const a = positions.get(e.source);
@@ -290,7 +402,7 @@ export function GraphPage() {
 												x2={b.x}
 												y2={b.y}
 												stroke={lit ? "var(--color-accent)" : "var(--color-rule-2)"}
-												strokeOpacity={focusSet && !lit ? 0.15 : lit ? 0.9 : 0.55}
+												strokeOpacity={focusSet && !lit ? 0.15 : lit ? 0.9 : labelScale > 2.6 ? 0.3 : 0.55}
 												strokeWidth={(lit ? 1.6 : 1) * labelScale}
 												strokeDasharray={e.kind === "from" ? `${4 * labelScale} ${3 * labelScale}` : undefined}
 											/>
@@ -303,12 +415,9 @@ export function GraphPage() {
 										if (!p) return null;
 										const dim = (focusSet && !focusSet.has(n.id)) || (matches && !matches.has(n.id));
 										const degree = neighbors.get(n.id)?.size ?? 0;
-										const r = RADIUS[n.kind] * Math.min(2.1, 0.85 + 0.28 * Math.sqrt(degree)) * labelScale;
+										const r = radiusOf(n, degree) * zoomComp;
 										const fill = n.kind === "experience" ? CATEGORY_COLORS[n.category ?? "other"] : n.kind === "essay" ? "var(--color-accent)" : "var(--color-paper)";
-										const showLabel =
-											focusSet?.has(n.id) ||
-											matches?.has(n.id) ||
-											((n.kind === "experience" || n.kind === "essay" || n.kind === "document") && (!zoomedOut || degree >= 5));
+										const label = placedLabels.get(n.id);
 										return (
 											<g
 												key={n.id}
@@ -322,6 +431,7 @@ export function GraphPage() {
 													svgRef.current?.setPointerCapture?.(e.pointerId);
 												}}
 											>
+												<circle cx={p.x} cy={p.y} r={r * 2.7} fill={`url(#${glowId(n)})`} opacity={focusSet?.has(n.id) ? 1 : 0.65} pointerEvents="none" />
 												{n.kind === "document" ? (
 													<rect x={p.x - r} y={p.y - r} width={r * 2} height={r * 2} rx={r * 0.25} fill={fill} stroke="var(--color-muted)" strokeWidth={1.2 * labelScale} />
 												) : (
@@ -334,15 +444,15 @@ export function GraphPage() {
 														strokeWidth={(n.id === selected ? 2.5 : 1.2) * labelScale}
 													/>
 												)}
-												{showLabel && (
+												{label && (
 													<text
 														x={p.x + r + 3 * labelScale}
-														y={p.y + 4 * labelScale}
-														fontSize={(n.kind === "experience" || n.kind === "essay" ? 12 : 10.5) * labelScale}
+														y={p.y + label.font * 0.35}
+														fontSize={label.font}
 														fill={n.kind === "skill" || n.kind === "person" ? "var(--color-muted)" : "var(--color-ink)"}
 														fontWeight={n.kind === "essay" ? 600 : 400}
 													>
-														{n.label.length > 34 ? `${n.label.slice(0, 33)}…` : n.label}
+														{label.text}
 													</text>
 												)}
 											</g>

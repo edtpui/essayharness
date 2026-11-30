@@ -1,3 +1,40 @@
+/* Push overlapping circles apart until every pair is at least the sum of
+ * its radii (plus a small gap) apart. Position-based, like d3's collide
+ * force: this is what keeps dots from sitting on top of each other when
+ * link attraction pulls a cluster tight. Pinned nodes (while dragging)
+ * do not move; the other node takes the whole correction. */
+const COLLIDE_PAD = 5;
+
+export function resolveCollisions(x: Float64Array, y: Float64Array, rad: Float64Array, pinned: Map<number, Point> | null, passes = 1): void {
+	const n = x.length;
+	for (let pass = 0; pass < passes; pass++) {
+		for (let i = 0; i < n; i++) {
+			for (let j = i + 1; j < n; j++) {
+				const minDist = rad[i]! + rad[j]! + COLLIDE_PAD;
+				let ddx = x[j]! - x[i]!;
+				let ddy = y[j]! - y[i]!;
+				const d2 = ddx * ddx + ddy * ddy;
+				if (d2 >= minDist * minDist) continue;
+				if (d2 < 0.01) {
+					ddx = 0.1 * ((i % 7) - 3) || 0.1;
+					ddy = 0.1 * ((j % 5) - 2) || 0.07;
+				}
+				const d = Math.sqrt(ddx * ddx + ddy * ddy) || 0.01;
+				const push = (minDist - d) / d;
+				const iFixed = pinned?.has(i) ?? false;
+				const jFixed = pinned?.has(j) ?? false;
+				if (iFixed && jFixed) continue;
+				const wi = iFixed ? 0 : jFixed ? 1 : 0.5;
+				const wj = jFixed ? 0 : iFixed ? 1 : 0.5;
+				x[i]! -= ddx * push * wi;
+				y[i]! -= ddy * push * wi;
+				x[j]! += ddx * push * wj;
+				y[j]! += ddy * push * wj;
+			}
+		}
+	}
+}
+
 /* A small force-directed layout (Fruchterman–Reingold with gravity), run once
  * when the graph loads. Deterministic: nodes start on a spiral in input order,
  * so the same graph always lays out the same way. */
@@ -7,13 +44,15 @@ export interface Point {
 	y: number;
 }
 
-export function forceLayout(ids: string[], edges: { source: string; target: string }[], size = 1000): Map<string, Point> {
+export function forceLayout(ids: string[], edges: { source: string; target: string }[], size = 1000, radii?: Map<string, number>): Map<string, Point> {
 	const n = ids.length;
 	const pos = new Map<string, Point>();
 	if (n === 0) return pos;
 	const index = new Map(ids.map((id, i) => [id, i]));
 	const x = new Float64Array(n);
 	const y = new Float64Array(n);
+	const rad = new Float64Array(n);
+	for (let i = 0; i < n; i++) rad[i] = radii?.get(ids[i]!) ?? 8;
 	for (let i = 0; i < n; i++) {
 		const angle = i * 2.399963; // golden angle
 		const r = (size / 2.5) * Math.sqrt((i + 0.5) / n);
@@ -70,8 +109,25 @@ export function forceLayout(ids: string[], edges: { source: string; target: stri
 			x[i]! += (dx[i]! / d) * step;
 			y[i]! += (dy[i]! / d) * step;
 		}
+		resolveCollisions(x, y, rad, null);
 		temperature = Math.max(0.5, temperature - cooling);
 	}
+	// Disconnected nodes (an essay with no plan yet, say) feel only repulsion
+	// and gravity, and repulsion wins at range: they end up in another county
+	// and the fitted view shrinks the real graph to a speck. Clamp outliers
+	// radially to just outside the main body, keeping their angle.
+	const dist = new Float64Array(n);
+	for (let i = 0; i < n; i++) dist[i] = Math.hypot(x[i]!, y[i]!);
+	const sorted = [...dist].sort((a, b) => a - b);
+	const cap = Math.max(260, (sorted[Math.floor(0.9 * (n - 1))] ?? 0) * 1.3);
+	for (let i = 0; i < n; i++) {
+		if (dist[i]! > cap) {
+			const s = cap / dist[i]!;
+			x[i]! *= s;
+			y[i]! *= s;
+		}
+	}
+	resolveCollisions(x, y, rad, null, 2);
 	for (let i = 0; i < n; i++) pos.set(ids[i]!, { x: x[i]!, y: y[i]! });
 	return pos;
 }
@@ -94,6 +150,7 @@ export function createForceSimulation(
 	edges: { source: string; target: string }[],
 	size = 1000,
 	seed?: Map<string, Point>,
+	radii?: Map<string, number>,
 ): ForceSimulation {
 	const n = ids.length;
 	const index = new Map(ids.map((id, i) => [id, i]));
@@ -101,6 +158,8 @@ export function createForceSimulation(
 	const y = new Float64Array(n);
 	const vx = new Float64Array(n);
 	const vy = new Float64Array(n);
+	const rad = new Float64Array(n);
+	for (let i = 0; i < n; i++) rad[i] = radii?.get(ids[i]!) ?? 8;
 	for (let i = 0; i < n; i++) {
 		const s = seed?.get(ids[i]!);
 		if (s) {
@@ -170,8 +229,14 @@ export function createForceSimulation(
 					vy[i] = 0;
 					continue;
 				}
-				fx[i]! -= x[i]! * 0.04 * k * 0.14;
-				fy[i]! -= y[i]! * 0.04 * k * 0.14;
+				fx[i]! -= x[i]! * 0.12 * k * 0.14;
+				fy[i]! -= y[i]! * 0.12 * k * 0.14;
+				// Soft boundary: a node that drifts well outside the graph's
+				// body (a disconnected essay, usually) is pulled back firmly,
+				// so the fitted view stays on the graph itself.
+				const bound = size * 0.62;
+				if (Math.abs(x[i]!) > bound) fx[i]! -= Math.sign(x[i]!) * (Math.abs(x[i]!) - bound) * 0.6;
+				if (Math.abs(y[i]!) > bound) fy[i]! -= Math.sign(y[i]!) * (Math.abs(y[i]!) - bound) * 0.6;
 				vx[i] = (vx[i]! + fx[i]! * 0.012) * 0.82;
 				vy[i] = (vy[i]! + fy[i]! * 0.012) * 0.82;
 				const sp = Math.sqrt(vx[i]! * vx[i]! + vy[i]! * vy[i]!);
@@ -183,6 +248,8 @@ export function createForceSimulation(
 				y[i]! += vy[i]!;
 				maxSpeed = Math.max(maxSpeed, Math.min(sp, cap));
 			}
+			// Keep circles from overlapping once forces have had their say.
+			resolveCollisions(x, y, rad, pinned, 2);
 			heat = Math.max(0.06, heat * 0.985);
 			return maxSpeed;
 		},
