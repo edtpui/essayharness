@@ -1,4 +1,4 @@
-import type { Entry, Essay, Experience, GraphData, GraphEdge, GraphNode } from "@/lib/types";
+import type { Entry, Essay, EssayPart, Experience, GraphData, GraphEdge, GraphNode } from "@/lib/types";
 import { CATEGORY_LABELS } from "@/lib/types";
 import { truncate } from "@/lib/text";
 import { currentAngle } from "./essays";
@@ -59,18 +59,41 @@ export function buildGraph(experiences: Experience[], essays: Essay[], entries: 
 	const entryById = new Map(entries.map((e) => [e.id, e]));
 	for (const essay of essays) {
 		const used = new Set<string>();
-		const angle = currentAngle(essay);
-		for (const id of [...(angle?.experienceIds ?? []), ...(angle?.outline.flatMap((b) => b.experienceIds) ?? [])]) used.add(id);
-		for (const q of essay.questions) {
+		// Fixtures and other direct callers may hand over a pre-parts essay.
+		const essayParts: EssayPart[] = essay.parts?.length
+			? essay.parts
+			: [
+					{
+						id: "",
+						prompt: essay.prompt ?? "",
+						limit: essay.limit ?? null,
+						plan: essay.plan ?? null,
+						selectedAngle: essay.selectedAngle ?? 0,
+						questions: essay.questions ?? [],
+						versions: essay.versions ?? [],
+						audit: essay.audit ?? null,
+					},
+				];
+		const angles = essayParts.map((p) => currentAngle(p)).filter((a) => a !== null);
+		for (const angle of angles) {
+			for (const id of [...angle.experienceIds, ...angle.outline.flatMap((b) => b.experienceIds)]) used.add(id);
+		}
+		for (const q of essayParts.flatMap((p) => p.questions)) {
 			const entry = q.entryId ? entryById.get(q.entryId) : undefined;
 			for (const id of entry?.extraction.experienceIds ?? []) used.add(id);
 		}
+		const versionCount = essayParts.reduce((n, p) => n + p.versions.length, 0);
 		const linked = [...used].filter((id) => known.has(id));
 		nodes.push({
 			id: essay.id,
 			kind: "essay",
 			label: essay.title,
-			detail: [essay.scholarship, angle ? `Angle: ${angle.title}` : "Not planned yet", `${essay.versions.length} draft version${essay.versions.length === 1 ? "" : "s"}`]
+			detail: [
+				essay.scholarship,
+				essayParts.length > 1 ? `${essayParts.length} questions` : "",
+				angles.length ? `Angle: ${angles[0]!.title}` : "Not planned yet",
+				`${versionCount} draft version${versionCount === 1 ? "" : "s"}`,
+			]
 				.filter(Boolean)
 				.join("\n"),
 			href: `/essays/${essay.id}`,

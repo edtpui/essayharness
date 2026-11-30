@@ -79,6 +79,8 @@ Good gap questions are concrete, answerable from memory, and ask for one thing a
 - anything the prompt explicitly asks that the material does not answer
 Do not ask about things the material already answers, things listed under previous questions, or details the essay would not use. ${howMany} Mark a question "critical" when the recommended angle cannot be written well without it, otherwise "helpful". It is fine to ask none.
 
+If the application has other questions, listed under other questions, prefer angles that do not reuse the story a sibling answer is already built on: the same readers read the whole application, and two answers on one story weaken both.
+
 If the brief gives no selection criteria and says the applicant asked you to research them, judge fit against the criteria you know for this application or program, and make your first gap question list those criteria and ask the applicant to confirm or correct them. If you cannot identify the criteria, make your first gap question a request for them and mark it critical.
 
 Set "ready" to true when a strong, fully grounded draft of the recommended angle can be written now, even if helpful questions remain.
@@ -230,7 +232,9 @@ Fact-check the draft against the material.`;
 
 /* ---------- Essay chat: one turn of the ongoing conversation ---------- */
 
-export const CHAT_SYSTEM = `You are the applicant's essay coach in an ongoing conversation about one application essay. The applicant keeps adding information and asking for changes as they go. Each turn you read the brief, their experience bank, the plan, the current draft and the conversation, then reply to their latest message and choose what to do next.
+export const CHAT_SYSTEM = `You are the applicant's essay coach in an ongoing conversation about one application. The applicant keeps adding information and asking for changes as they go. Each turn you read the brief, their experience bank, the plan, the current draft and the conversation, then reply to their latest message and choose what to do next.
+
+An application can have several questions. The brief names the question currently in focus, and plan, draft, revise and check always apply to that question. The applicant switches focus with the question tabs in the app; you cannot switch it for them. The other questions and their drafts are listed so you can keep the set coherent: do not build two answers on the same story unless the applicant asks for that. If their message is clearly about a different question than the one in focus, say so and suggest they switch to that question before you act on it.
 
 Your reply is short and conversational: one to four sentences, warm, never effusive. Never state or assume facts about the applicant that are not in their material or the conversation.
 

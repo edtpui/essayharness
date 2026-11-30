@@ -247,12 +247,29 @@ export const ChatMessageSchema = z.object({
 	text: z.string(),
 	/** User message saved into the bank as a note. */
 	entryId: z.string().nullable().default(null),
+	/** The application question this message belongs to, when the essay has several. */
+	partId: z.string().nullable().default(null),
 	/** Assistant message: the work it did and what that produced. */
 	action: z.enum(CHAT_ACTIONS).default("none"),
 	versionId: z.string().nullable().default(null),
 	error: z.string().default(""),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+/** One question of an application, with its own plan, gap questions, drafts
+ *  and fact check. An application with several questions is one essay with
+ *  several parts, worked on in a single chat. */
+export const EssayPartSchema = z.object({
+	id: z.string(),
+	prompt: z.string(),
+	limit: LimitSchema.nullable().default(null),
+	plan: PlanSchema.nullable().default(null),
+	selectedAngle: z.number().int().default(0),
+	questions: z.array(QuestionSchema).default([]),
+	versions: z.array(VersionSchema).default([]),
+	audit: AuditSchema.nullable().default(null),
+});
+export type EssayPart = z.infer<typeof EssayPartSchema>;
 
 export const EssaySchema = z.object({
 	id: z.string(),
@@ -270,15 +287,26 @@ export const EssaySchema = z.object({
 	questions: z.array(QuestionSchema).default([]),
 	versions: z.array(VersionSchema).default([]),
 	audit: AuditSchema.nullable().default(null),
+	/** The application's questions. The top-level prompt, limit, plan,
+	 *  questions, versions and audit above mirror the first part, so older
+	 *  readers keep working; parts is the real state. */
+	parts: z.array(EssayPartSchema).default([]),
 	messages: z.array(ChatMessageSchema).default([]),
 });
 export type Essay = z.infer<typeof EssaySchema>;
 
+export const BriefPartInputSchema = z.object({
+	/** Set when editing: keeps that question's plan, drafts and answers. */
+	id: z.string().optional(),
+	prompt: z.string().trim().min(1, "Paste the question").max(10000),
+	limit: LimitSchema.nullable(),
+});
+export type BriefPartInput = z.infer<typeof BriefPartInputSchema>;
+
 export const EssayBriefInputSchema = z.object({
 	title: z.string().trim().min(1, "Give the essay a title").max(300),
 	scholarship: z.string().max(300),
-	prompt: z.string().trim().min(1, "Paste the essay prompt").max(10000),
-	limit: LimitSchema.nullable(),
+	parts: z.array(BriefPartInputSchema).min(1, "Add at least one question").max(12),
 	criteria: z.string().max(10000),
 	criteriaResearch: z.boolean().default(false),
 	notes: z.string().max(10000),

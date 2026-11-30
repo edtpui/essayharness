@@ -1,4 +1,5 @@
 import {
+	EssayPartSchema,
 	EssaySchema,
 	QuestionSchema,
 	VersionSchema,
@@ -6,6 +7,7 @@ import {
 	type Entry,
 	type Essay,
 	type EssayBriefInput,
+	type EssayPart,
 	type Experience,
 	type Question,
 	type Version,
@@ -34,12 +36,15 @@ import {
 	renderBank,
 	renderBrief,
 	renderConversation,
+	renderOtherParts,
+	renderPart,
 	renderPreviousQuestions,
 	renderProfile,
 	renderVoiceSamples,
 	type AnswerPair,
 	type VoiceSample,
 } from "./context";
+import { findQuestionPart, getPart, newPart, replacePart, syncMirrors } from "./parts";
 import { withRun, type RunKind } from "./runs";
 import { assertId, newId, nowIso } from "./store";
 
@@ -47,22 +52,37 @@ import { assertId, newId, nowIso } from "./store";
 
 export async function createEssay(input: EssayBriefInput): Promise<Essay> {
 	const now = nowIso();
-	const essay = EssaySchema.parse({ ...trimBrief(input), id: newId("ess"), createdAt: now, updatedAt: now });
+	const parts = input.parts.map((p) => newPart(p.prompt.trim(), p.limit));
+	const essay = EssaySchema.parse({
+		...trimBrief(input),
+		prompt: parts[0]!.prompt,
+		limit: parts[0]!.limit,
+		parts,
+		id: newId("ess"),
+		createdAt: now,
+		updatedAt: now,
+	});
 	await essays.put(essay);
 	return essay;
 }
 
 export function updateBrief(id: string, input: EssayBriefInput): Promise<Essay> {
 	assertId(id);
-	return essays.update(id, "Essay", (e) => ({ ...e, ...trimBrief(input), updatedAt: nowIso() }));
+	return essays.update(id, "Essay", (e) => {
+		// A question kept in the form (same id) keeps its plan, drafts and
+		// answers; a new row starts fresh; a removed row's work goes with it.
+		const parts = input.parts.map((p) => {
+			const kept = p.id ? e.parts.find((part) => part.id === p.id) : undefined;
+			return kept ? { ...kept, prompt: p.prompt.trim(), limit: p.limit } : newPart(p.prompt.trim(), p.limit);
+		});
+		return syncMirrors({ ...e, ...trimBrief(input), parts, updatedAt: nowIso() });
+	});
 }
 
-function trimBrief(input: EssayBriefInput): EssayBriefInput {
+function trimBrief(input: EssayBriefInput): Omit<EssayBriefInput, "parts"> {
 	return {
 		title: input.title.trim(),
 		scholarship: input.scholarship.trim(),
-		prompt: input.prompt.trim(),
-		limit: input.limit,
 		criteria: input.criteria.trim(),
 		criteriaResearch: input.criteriaResearch,
 		notes: input.notes.trim(),
@@ -80,21 +100,26 @@ export async function deleteEssay(id: string): Promise<void> {
 	}
 }
 
-export function selectAngle(id: string, index: number): Promise<Essay> {
+export function selectAngle(id: string, partId: string | undefined, index: number): Promise<Essay> {
 	assertId(id);
 	return essays.update(id, "Essay", (e) => {
-		if (!e.plan || index < 0 || index >= e.plan.angles.length) throw new HttpError(400, "No such angle");
-		return { ...e, selectedAngle: index, updatedAt: nowIso() };
+		const part = getPart(e, partId);
+		if (!part.plan || index < 0 || index >= part.plan.angles.length) throw new HttpError(400, "No such angle");
+		return replacePart({ ...e, updatedAt: nowIso() }, { ...part, selectedAngle: index });
 	});
 }
 
 export function setQuestionStatus(id: string, questionId: string, status: "open" | "skipped"): Promise<Essay> {
 	assertId(id);
 	return essays.update(id, "Essay", (e) => {
-		const question = e.questions.find((q) => q.id === questionId);
-		if (!question) throw new HttpError(404, "Question not found");
+		const part = findQuestionPart(e, questionId);
+		const question = part?.questions.find((q) => q.id === questionId);
+		if (!part || !question) throw new HttpError(404, "Question not found");
 		if (question.status === "answered") throw new HttpError(409, "That question is answered. Delete the answer from Capture to reopen it.");
-		return { ...e, updatedAt: nowIso(), questions: e.questions.map((q) => (q.id === questionId ? { ...q, status } : q)) };
+		return replacePart(
+			{ ...e, updatedAt: nowIso() },
+			{ ...part, questions: part.questions.map((q) => (q.id === questionId ? { ...q, status } : q)) },
+		);
 	});
 }
 
@@ -102,6 +127,7 @@ export function setQuestionStatus(id: string, questionId: string, status: "open"
 
 interface Material {
 	essay: Essay;
+	part: EssayPart;
 	bank: Experience[];
 	answers: AnswerPair[];
 	answerEntries: Entry[];
@@ -109,14 +135,15 @@ interface Material {
 	conversation: string;
 }
 
-async function loadMaterial(id: string): Promise<Material> {
+async function loadMaterial(id: string, partId?: string): Promise<Material> {
 	assertId(id);
 	const essay = await essays.require(id, "Essay");
+	const part = getPart(essay, partId);
 	const [bank, allEntries] = await Promise.all([experiences.list(), entries.list()]);
 	const byId = new Map(allEntries.map((e) => [e.id, e]));
 	const answers: AnswerPair[] = [];
 	const answerEntries: Entry[] = [];
-	for (const q of essay.questions) {
+	for (const q of part.questions) {
 		const entry = q.status === "answered" && q.entryId ? byId.get(q.entryId) : undefined;
 		if (!entry) continue;
 		answerEntries.push(entry);
@@ -124,11 +151,11 @@ async function loadMaterial(id: string): Promise<Material> {
 		if (entry.source !== "chat") answers.push({ question: q.question, answer: entry.text });
 	}
 	const conversation = renderConversation(essay.messages.filter((msg) => msg.role === "user").map((msg) => msg.text));
-	return { essay, bank: byCreated(bank), answers, answerEntries, allEntries, conversation };
+	return { essay, part, bank: byCreated(bank), answers, answerEntries, allEntries, conversation };
 }
 
-export function currentAngle(essay: Essay): Angle | null {
-	return essay.plan?.angles[essay.selectedAngle] ?? essay.plan?.angles[0] ?? null;
+export function currentAngle(part: EssayPart): Angle | null {
+	return part.plan?.angles[part.selectedAngle] ?? part.plan?.angles[0] ?? null;
 }
 
 /** The experiences a draft is built from: the chosen angle's, plus anything
@@ -168,6 +195,8 @@ async function draftContext(m: Material, chosen: Experience[]): Promise<string> 
 		renderBank(chosen).text,
 		renderVoiceSamples(voiceSamples(m, chosen)),
 		renderBrief(m.essay),
+		renderPart(m.essay, m.part),
+		renderOtherParts(m.essay, m.part.id),
 		renderAnswers(m.answers),
 		m.conversation,
 	]
@@ -215,13 +244,13 @@ export function mergeQuestions(existing: Question[], gaps: PlanResult["gaps"], m
 	return out;
 }
 
-export function planEssay(id: string): Promise<Essay> {
-	return withRun(id, "plan", (signal) => planCore(id, signal));
+export function planEssay(id: string, partId?: string): Promise<Essay> {
+	return withRun(id, "plan", (signal) => planCore(id, partId, signal));
 }
 
-export async function planCore(id: string, signal?: AbortSignal): Promise<Essay> {
+export async function planCore(id: string, partId?: string, signal?: AbortSignal): Promise<Essay> {
 	{
-		const m = await loadMaterial(id);
+		const m = await loadMaterial(id, partId);
 		if (!m.bank.length && !m.answers.length && !m.conversation) {
 			throw new HttpError(400, "Your experience bank is empty. Capture a few experiences first so there is something to plan from.");
 		}
@@ -230,9 +259,11 @@ export async function planCore(id: string, signal?: AbortSignal): Promise<Essay>
 			renderProfile(profile),
 			renderBank(m.bank).text,
 			renderBrief(m.essay),
+			renderPart(m.essay, m.part),
+			renderOtherParts(m.essay, m.part.id),
 			renderAnswers(m.answers),
 			m.conversation,
-			renderPreviousQuestions(m.essay.questions),
+			renderPreviousQuestions(m.part.questions),
 		]
 			.filter(Boolean)
 			.join("\n\n");
@@ -253,21 +284,26 @@ export async function planCore(id: string, signal?: AbortSignal): Promise<Essay>
 		const plan = sanitizePlan(object, new Set(m.bank.map((e) => e.id)));
 		if (!plan.angles.length) throw new HttpError(502, "The model returned no usable angle. Try planning again.");
 		const now = nowIso();
-		return essays.update(id, "Essay", (e) => ({
-			...e,
-			updatedAt: now,
-			plan: {
-				createdAt: now,
-				model,
-				assessment: plan.assessment.trim(),
-				angles: plan.angles,
-				recommendedAngle: plan.recommendedAngle,
-				ready: plan.ready,
-			},
-			selectedAngle: plan.recommendedAngle,
-			// With no limit set the model decides; 20 only guards against a runaway list.
-			questions: mergeQuestions(e.questions, plan.gaps, settings.maxQuestions ?? 20, now),
-		}));
+		return essays.update(id, "Essay", (e) => {
+			const part = getPart(e, m.part.id);
+			return replacePart(
+				{ ...e, updatedAt: now },
+				{
+					...part,
+					plan: {
+						createdAt: now,
+						model,
+						assessment: plan.assessment.trim(),
+						angles: plan.angles,
+						recommendedAngle: plan.recommendedAngle,
+						ready: plan.ready,
+					},
+					selectedAngle: plan.recommendedAngle,
+					// With no limit set the model decides; 20 only guards against a runaway list.
+					questions: mergeQuestions(part.questions, plan.gaps, settings.maxQuestions ?? 20, now),
+				},
+			);
+		});
 	}
 }
 
@@ -277,6 +313,7 @@ export interface GenerateInput {
 	mode: "draft" | "revise" | "tighten";
 	instruction?: string;
 	baseVersionId?: string;
+	partId?: string;
 }
 
 export function generateVersion(id: string, input: GenerateInput, onDelta: (text: string) => void): Promise<Version> {
@@ -286,8 +323,8 @@ export function generateVersion(id: string, input: GenerateInput, onDelta: (text
 
 export async function generateCore(id: string, input: GenerateInput, onDelta: (text: string) => void, signal?: AbortSignal): Promise<Version> {
 	{
-		const m = await loadMaterial(id);
-		const angle = currentAngle(m.essay);
+		const m = await loadMaterial(id, input.partId);
+		const angle = currentAngle(m.part);
 		const chosen = selectedExperiences(m, angle);
 		if (!chosen.length && !m.answers.length && !m.conversation) throw new HttpError(400, "There is no material to write from yet. Capture some experiences first.");
 
@@ -301,14 +338,14 @@ export async function generateCore(id: string, input: GenerateInput, onDelta: (t
 ${instruction}
 </applicant_request>` : ""));
 		} else {
-			const base = input.baseVersionId ? m.essay.versions.find((v) => v.id === input.baseVersionId) : m.essay.versions.at(-1);
+			const base = input.baseVersionId ? m.part.versions.find((v) => v.id === input.baseVersionId) : m.part.versions.at(-1);
 			if (!base) throw new HttpError(400, "There is no draft to revise yet.");
 			if (input.mode === "revise") {
 				instruction = input.instruction?.trim() ?? "";
 				if (!instruction) throw new HttpError(400, "Say what to change.");
 			} else {
-				const limit = m.essay.limit;
-				if (!limit) throw new HttpError(400, "This essay has no length limit to cut to.");
+				const limit = m.part.limit;
+				if (!limit) throw new HttpError(400, "This question has no length limit to cut to.");
 				const { count, over } = measure(base.text, limit);
 				if (!over) throw new HttpError(400, "This draft is already within the limit.");
 				instruction = tightenInstruction(count, limit);
@@ -322,7 +359,7 @@ ${instruction}
 			{
 				task: input.mode === "draft" ? "draft" : input.mode,
 				essayId: id,
-				system: draftSystem(m.essay.limit),
+				system: draftSystem(m.part.limit),
 				context: await draftContext(m, chosen),
 				prompt,
 				effort: "high",
@@ -344,17 +381,21 @@ ${instruction}
 			instruction: input.mode === "tighten" ? "" : instruction,
 			angle: angle?.title ?? "",
 		});
-		await essays.update(id, "Essay", (e) => ({ ...e, updatedAt: version.createdAt, versions: [...e.versions, version] }));
+		await essays.update(id, "Essay", (e) => {
+			const part = getPart(e, m.part.id);
+			return replacePart({ ...e, updatedAt: version.createdAt }, { ...part, versions: [...part.versions, version] });
+		});
 		return version;
 	}
 }
 
-export async function saveManualVersion(id: string, text: string): Promise<Essay> {
+export async function saveManualVersion(id: string, partId: string | undefined, text: string): Promise<Essay> {
 	assertId(id);
 	const body = text.trim();
 	if (!body) throw new HttpError(400, "The draft can't be empty.");
 	return essays.update(id, "Essay", (e) => {
-		const latest = e.versions.at(-1);
+		const part = getPart(e, partId);
+		const latest = part.versions.at(-1);
 		if (latest && latest.text === body) return e;
 		const version = VersionSchema.parse({
 			id: newId("v"),
@@ -365,20 +406,20 @@ export async function saveManualVersion(id: string, text: string): Promise<Essay
 			characters: countCharacters(body),
 			angle: latest?.angle ?? "",
 		});
-		return { ...e, updatedAt: version.createdAt, versions: [...e.versions, version] };
+		return replacePart({ ...e, updatedAt: version.createdAt }, { ...part, versions: [...part.versions, version] });
 	});
 }
 
 /* ---------- fact check ---------- */
 
-export function auditEssay(id: string, versionId?: string): Promise<Essay> {
-	return withRun(id, "audit", (signal) => auditCore(id, versionId, signal));
+export function auditEssay(id: string, partId?: string, versionId?: string): Promise<Essay> {
+	return withRun(id, "audit", (signal) => auditCore(id, partId, versionId, signal));
 }
 
-export async function auditCore(id: string, versionId?: string, signal?: AbortSignal): Promise<Essay> {
+export async function auditCore(id: string, partId?: string, versionId?: string, signal?: AbortSignal): Promise<Essay> {
 	{
-		const m = await loadMaterial(id);
-		const version = versionId ? m.essay.versions.find((v) => v.id === versionId) : m.essay.versions.at(-1);
+		const m = await loadMaterial(id, partId);
+		const version = versionId ? m.part.versions.find((v) => v.id === versionId) : m.part.versions.at(-1);
 		if (!version) throw new HttpError(400, "There is no draft to check yet.");
 		const ref = await resolveModel("main");
 		const profile = await getProfile();
@@ -403,9 +444,12 @@ export async function auditCore(id: string, versionId?: string, signal?: AbortSi
 		const issues = object.issues
 			.filter((i) => i.excerpt.trim())
 			.map((i) => ({ ...i, excerpt: i.excerpt.trim(), explanation: i.explanation.trim(), suggestion: i.suggestion.trim() }));
-		return essays.update(id, "Essay", (e) => ({
-			...e,
-			audit: { versionId: version.id, createdAt: nowIso(), model, summary: object.summary.trim(), issues },
-		}));
+		return essays.update(id, "Essay", (e) => {
+			const part = getPart(e, m.part.id);
+			return replacePart(
+				{ ...e, updatedAt: nowIso() },
+				{ ...part, audit: { versionId: version.id, createdAt: nowIso(), model, summary: object.summary.trim(), issues } },
+			);
+		});
 	}
 }

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { createEntry, deleteEntry, extractEntry } from "@/server/bank";
 import { entries, essays, experiences, saveSettings } from "@/server/db";
 import { HttpError, LlmError } from "@/server/errors";
-import { auditEssay, createEssay, generateVersion, planEssay, saveManualVersion, selectAngle } from "@/server/essays";
+import { auditEssay, createEssay, generateVersion, planEssay, saveManualVersion, selectAngle, updateBrief } from "@/server/essays";
 import { renderBrief } from "@/server/context";
 import { generateInterview } from "@/server/interview";
 import { stopRun } from "@/server/runs";
@@ -140,8 +142,7 @@ test("planning proposes angles and asks about the gaps", async () => {
 	const essay = await createEssay({
 		title: "Responsibility essay",
 		scholarship: "Test Foundation",
-		prompt: "Tell us about a time you took responsibility.",
-		limit: { unit: "words", value: 8 },
+		parts: [{ prompt: "Tell us about a time you took responsibility.", limit: { unit: "words", value: 8 } }],
 		criteria: "Leadership, service",
 		criteriaResearch: false,
 		notes: "",
@@ -235,16 +236,16 @@ test("the fact check stores issues for the version it checked", async () => {
 });
 
 test("a manual edit becomes a version; identical text does not", async () => {
-	let essay = await saveManualVersion(essayId, "  My own words here.  ");
+	let essay = await saveManualVersion(essayId, undefined, "  My own words here.  ");
 	assert.equal(essay.versions.at(-1)!.kind, "manual");
 	assert.equal(essay.versions.at(-1)!.text, "My own words here.");
-	essay = await saveManualVersion(essayId, "My own words here.");
+	essay = await saveManualVersion(essayId, undefined, "My own words here.");
 	assert.equal(essay.versions.length, 3);
 });
 
 test("switching angles is validated", async () => {
-	assert.equal((await selectAngle(essayId, 1)).selectedAngle, 1);
-	await assert.rejects(selectAngle(essayId, 5), HttpError);
+	assert.equal((await selectAngle(essayId, undefined, 1)).selectedAngle, 1);
+	await assert.rejects(selectAngle(essayId, undefined, 5), HttpError);
 });
 
 test("deleting an answer reopens its question and unlinks experiences", async () => {
@@ -272,19 +273,19 @@ test("usage is recorded for every model call", async () => {
 });
 
 test("criteria research: the flag is stored and the brief tells the model to research and confirm", async () => {
-	const essay = await createEssay({ title: "Research my criteria", scholarship: "Common App", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: true, notes: "" });
+	const essay = await createEssay({ title: "Research my criteria", scholarship: "Common App", parts: [{ prompt: "Prompt", limit: null }], criteria: "", criteriaResearch: true, notes: "" });
 	assert.equal(essay.criteriaResearch, true);
 	const brief = renderBrief(essay);
 	assert.match(brief, /research them yourself/);
 	assert.match(brief, /Never invent criteria/);
-	const plain = await createEssay({ title: "No research", scholarship: "", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: false, notes: "" });
+	const plain = await createEssay({ title: "No research", scholarship: "", parts: [{ prompt: "Prompt", limit: null }], criteria: "", criteriaResearch: false, notes: "" });
 	assert.equal(plain.criteriaResearch, false);
 	assert.doesNotMatch(renderBrief(plain), /research them yourself/);
 });
 
 test("chat: a conversation plans, keeps new facts, drafts from them and revises", async () => {
 	const { chatTurn } = await import("@/server/chat");
-	const essay = await createEssay({ title: "Chat essay", scholarship: "", prompt: "Why do you deserve this award?", limit: null, criteria: "", criteriaResearch: false, notes: "" });
+	const essay = await createEssay({ title: "Chat essay", scholarship: "", parts: [{ prompt: "Why do you deserve this award?", limit: null }], criteria: "", criteriaResearch: false, notes: "" });
 	const events: string[] = [];
 	const deltas: string[] = [];
 	const emit = (e: { type: string; text?: string }) => {
@@ -292,14 +293,14 @@ test("chat: a conversation plans, keeps new facts, drafts from them and revises"
 		if (e.type === "delta" && e.text) deltas.push(e.text);
 	};
 
-	let state = await chatTurn(essay.id, "Plan this essay please", emit);
+	let state = await chatTurn(essay.id, "Plan this essay please", undefined, emit);
 	assert.ok(state.plan, "plan action ran");
 	assert.equal(state.messages.length, 3, "user, reply, plan summary");
 	assert.equal(state.messages[1]!.action, "plan");
 	assert.match(state.messages[2]!.text, /To write it well, tell me:\n1\. /);
 	const questionId = state.questions.find((q) => q.status === "open")!.id;
 
-	state = await chatTurn(essay.id, "I also said I would cover Saturdays during exams.", emit);
+	state = await chatTurn(essay.id, "I also said I would cover Saturdays during exams.", undefined, emit);
 	const userMsg = state.messages.at(-2)!;
 	assert.equal(userMsg.role, "user");
 	assert.ok(userMsg.entryId, "the new fact was saved to the bank as a note");
@@ -311,7 +312,7 @@ test("chat: a conversation plans, keeps new facts, drafts from them and revises"
 	assert.equal(answered.entryId, userMsg.entryId);
 	assert.equal(state.versions.length, 0, "adding a fact does not rewrite anything by itself");
 
-	state = await chatTurn(essay.id, "Write the draft now", emit);
+	state = await chatTurn(essay.id, "Write the draft now", undefined, emit);
 	assert.equal(state.versions.length, 1);
 	assert.equal(state.messages.at(-1)!.versionId, state.versions[0]!.id);
 	assert.equal(state.versions[0]!.instruction, "Use the Saturday detail.");
@@ -319,7 +320,7 @@ test("chat: a conversation plans, keeps new facts, drafts from them and revises"
 	const draftCall = server.calls.findLast((c) => c.body?.stream)!;
 	assert.match(userText(draftCall), /<conversation[^>]*>[\s\S]*cover Saturdays during exams/, "the chat is drafting material");
 
-	state = await chatTurn(essay.id, "Make it a bit shorter", emit);
+	state = await chatTurn(essay.id, "Make it a bit shorter", undefined, emit);
 	assert.equal(state.versions.length, 2);
 	assert.equal(state.versions[1]!.kind, "revision");
 	assert.match(userText(server.calls.findLast((c) => c.body?.stream)!), /<current_draft>/);
@@ -332,11 +333,11 @@ test("chat: a conversation plans, keeps new facts, drafts from them and revises"
 
 test("chat: the message is saved even when the model call fails", async () => {
 	const { chatTurn } = await import("@/server/chat");
-	const essay = await createEssay({ title: "Failing", scholarship: "", prompt: "Prompt", limit: null, criteria: "", criteriaResearch: false, notes: "" });
+	const essay = await createEssay({ title: "Failing", scholarship: "", parts: [{ prompt: "Prompt", limit: null }], criteria: "", criteriaResearch: false, notes: "" });
 	const original = scripted;
 	server.respond(() => ({ status: 503, json: { error: { message: "down" } } }));
 	try {
-		await assert.rejects(chatTurn(essay.id, "This story must not be lost.", () => undefined));
+		await assert.rejects(chatTurn(essay.id, "This story must not be lost.", undefined, () => undefined));
 	} finally {
 		server.respond(original);
 	}
@@ -361,4 +362,108 @@ test("an upload is added to the bank and reviewed in the background", async () =
 	assert.deepEqual(current?.review?.weaknesses, ["The ending is generic"]);
 	const reviewCall = server.calls.findLast((c) => c.body?.response_format?.json_schema?.name === "document_review")!;
 	assert.match(userText(reviewCall), /<note source="import"[^>]*title="old-essay.docx"/);
+});
+
+test("a multi-question application plans and drafts each question separately", async () => {
+	const essay = await createEssay({
+		title: "Two-question application",
+		scholarship: "Test Program",
+		parts: [
+			{ prompt: "Why this program?", limit: { unit: "words", value: 100 } },
+			{ prompt: "Describe a challenge you overcame.", limit: { unit: "words", value: 250 } },
+		],
+		criteria: "",
+		criteriaResearch: false,
+		notes: "",
+	});
+	assert.equal(essay.parts.length, 2);
+	assert.equal(essay.prompt, "Why this program?", "the legacy mirror follows the first question");
+	const [p1, p2] = essay.parts as [typeof essay.parts[0], typeof essay.parts[0]];
+
+	const planned = await planEssay(essay.id, p2.id);
+	assert.ok(planned.parts[1]!.plan, "planning targeted the second question");
+	assert.equal(planned.parts[0]!.plan, null, "the first question is untouched");
+	const planCall = server.calls.findLast((c) => c.body?.response_format?.json_schema?.name === "essay_plan")!;
+	assert.match(userText(planCall), /Describe a challenge you overcame/);
+	assert.match(userText(planCall), /<other_questions/, "the planner sees the sibling question");
+	assert.match(userText(planCall), /Question 1: Why this program\?/);
+
+	const version = await generateVersion(essay.id, { mode: "draft", partId: p2.id }, () => undefined);
+	const after = (await essays.get(essay.id))!;
+	assert.equal(after.parts[1]!.versions.length, 1);
+	assert.equal(after.parts[1]!.versions[0]!.id, version.id);
+	assert.equal(after.parts[0]!.versions.length, 0);
+
+	const { chatTurn } = await import("@/server/chat");
+	const state = await chatTurn(essay.id, "Plan this essay please", p1.id, () => undefined);
+	assert.ok(state.parts[0]!.plan, "the chat planned the focused first question");
+	const userMsg = state.messages.find((m) => m.role === "user")!;
+	assert.equal(userMsg.partId, p1.id, "chat messages record which question they belong to");
+});
+
+test("editing a brief keeps the work on questions that stay", async () => {
+	const essay = await createEssay({
+		title: "Brief edit",
+		scholarship: "",
+		parts: [
+			{ prompt: "Why this program?", limit: null },
+			{ prompt: "Describe a challenge you overcame.", limit: { unit: "words", value: 250 } },
+		],
+		criteria: "",
+		criteriaResearch: false,
+		notes: "",
+	});
+	await saveManualVersion(essay.id, essay.parts[1]!.id, "My own answer to question two.");
+	const edited = await updateBrief(essay.id, {
+		title: "Brief edit",
+		scholarship: "",
+		parts: [
+			{ id: essay.parts[0]!.id, prompt: "Why this program? (revised wording)", limit: null },
+			{ id: essay.parts[1]!.id, prompt: "Describe a challenge you overcame.", limit: { unit: "words", value: 250 } },
+			{ prompt: "A third question.", limit: null },
+		],
+		criteria: "",
+		criteriaResearch: false,
+		notes: "",
+	});
+	assert.equal(edited.parts.length, 3);
+	assert.equal(edited.parts[0]!.prompt, "Why this program? (revised wording)");
+	assert.equal(edited.parts[1]!.versions.length, 1, "drafts survive a brief edit");
+	assert.equal(edited.parts[1]!.versions[0]!.text, "My own answer to question two.");
+	assert.equal(edited.parts[2]!.versions.length, 0);
+});
+
+test("an essay saved before parts existed loads as a one-question application", async () => {
+	const legacy = {
+		id: "ess_abcdef012345",
+		createdAt: "2026-11-01T00:00:00.000Z",
+		updatedAt: "2026-11-01T00:00:00.000Z",
+		title: "Legacy essay",
+		scholarship: "Old Foundation",
+		prompt: "The one and only question.",
+		limit: { unit: "words", value: 300 },
+		criteria: "",
+		criteriaResearch: false,
+		notes: "",
+		plan: null,
+		selectedAngle: 0,
+		questions: [],
+		versions: [
+			{ id: "v_abcdef012345", createdAt: "2026-11-01T00:00:00.000Z", kind: "manual", text: "A draft written before parts.", words: 5, characters: 27, model: "", instruction: "", angle: "" },
+		],
+		audit: null,
+		messages: [],
+	};
+	const dir = path.join(process.env.SE_DATA_DIR!, "essays");
+	await fs.mkdir(dir, { recursive: true });
+	await fs.writeFile(path.join(dir, `${legacy.id}.json`), JSON.stringify(legacy, null, 2));
+	const loaded = await essays.get(legacy.id);
+	assert.ok(loaded);
+	assert.equal(loaded.parts.length, 1);
+	assert.equal(loaded.parts[0]!.id, "part_abcdef012345", "the folded part has a stable id");
+	assert.equal(loaded.parts[0]!.prompt, "The one and only question.");
+	assert.equal(loaded.parts[0]!.versions.length, 1, "existing drafts move into the part");
+	assert.equal(loaded.versions.length, 1, "the legacy mirror still shows the draft");
+	const again = await essays.get(legacy.id);
+	assert.equal(again!.parts[0]!.id, loaded.parts[0]!.id, "the part id is the same on every read");
 });

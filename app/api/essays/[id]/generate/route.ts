@@ -9,6 +9,7 @@ const GenerateInput = z.object({
 	mode: z.enum(["draft", "revise", "tighten"]),
 	instruction: z.string().max(10000).optional(),
 	baseVersionId: z.string().optional(),
+	partId: z.string().optional(),
 });
 
 /** Streams the essay as it is written, one JSON event per line. The run is

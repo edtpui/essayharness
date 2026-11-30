@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.5.2"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.6.0"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edtpui/essayharness?style=flat-square" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/edtpui/essayharness/releases"><img src="https://img.shields.io/github/downloads/edtpui/essayharness/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/edtpui/essayharness/stargazers"><img src="https://img.shields.io/github/stars/edtpui/essayharness?style=flat-square" alt="GitHub stars"></a>
@@ -14,13 +14,13 @@
   <strong>Your essays, written from your own stories, in your own voice, on your own machine.</strong>
 </p>
 
-Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a Common App essay, a scholarship essay, a personal statement, or any other application, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
+Dictate your life experiences once and keep them in a local **experience bank**. When a prompt lands, a Common App essay, a scholarship essay, a club executive application, a cover letter, or any other application that asks what you have done, the essay agent plans against your bank, asks you about the specifics it doesn't have yet, and drafts only what your own material supports. No invented achievements, no generic AI voice, and your notes never live on someone else's server.
 
 Your own API keys, dictation transcribed on your own machine, plain-file local storage, and an agent that asks questions instead of guessing.
 
 **Why experiences win essays**
 
-Grades and activity lists tell an admissions reader or a scholarship committee what you have done. The essay is where they decide who you are, and it is judged on character: how you respond to a setback, what you notice, how you treat people. That only comes through in specific moments from your own life, told in your own words. It is also exactly what a language model cannot invent for you. Asked to write from nothing, it produces a smooth essay that could belong to anyone, and readers can tell.
+Grades and activity lists tell an admissions reader, a scholarship committee, or a hiring manager what you have done. The essay is where they decide who you are, and it is judged on character: how you respond to a setback, what you notice, how you treat people. That only comes through in specific moments from your own life, told in your own words. It is also exactly what a language model cannot invent for you. Asked to write from nothing, it produces a smooth essay that could belong to anyone, and readers can tell.
 
 **How EssayHarness matches story to prompt**
 
@@ -32,7 +32,7 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 - **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day.
 - **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama; dictation is transcribed on your computer too, so nothing needs to leave the machine.
 - **Open source, no subscription.** Comparable tools are hosted services that store your stories on their servers and charge by the month. EssayHarness is open source (AGPL-3.0), free to download, and the only ongoing cost is your own model key, if you use one.
-- **One bank, every application.** Tell a story once and reuse it across your Common App essay, scholarship applications, personal statements, and any other prompt that asks for it.
+- **One bank, every application.** Tell a story once and reuse it across your Common App essay, scholarship applications, personal statements, club and society executive applications, research program statements, and the written questions on job and co-op applications.
 - **25+ model providers.** Claude, OpenAI, Gemini, OpenRouter, and many more, plus any OpenAI-compatible endpoint.
 
 ## How it works
@@ -46,22 +46,43 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 2. **Experience bank.** Review and correct everything the agent extracted. Essays only use what's in the bank and in your answers, so fixing a wrong detail here fixes every future draft. *About you* holds facts every essay can use.
    **Graph** shows every experience linked by the qualities and people they share, the essays that use them and the documents they came from. Zoom, pan, filter, search, and click a node to see its connections.
 3. **Essays.** Paste the prompt, the length limit and the criteria, then work on the essay in a **chat**: tell it stories, details you forgot, or what to change, by dictation or typing. Each message is kept, saved to your bank when it says something about you, and the coach replies and plans, drafts, revises or fact-checks as needed. The draft panel beside the chat always shows the current version.
+   If the application asks several questions, add them all to the one entry: each question gets its own plan, gap questions and drafts with its own length limit, and you work on them in the same chat, switching between them with the question tabs. The coach can see every question and draft in the application, so it will not build two answers on the same story.
    - **Plan:** the agent proposes two or three angles, outlines them against specific experiences, and lists the **gap questions** the essay needs answered.
    - **Questions:** answer by dictation or typing; answers go into the bank too. Re-plan to let it check for anything else.
    - **Draft:** streamed live, in your voice (it uses your quotes, dictated notes and any writing samples you mark), within the limit.
    - **Revise** in your own words ("open with the night shift"), **Cut to limit**, **Edit** by hand, and **Check facts**, which lists anything in the draft your material doesn't support and highlights it.
    Every version is kept.
 
+## Screenshots
+
+![An application with three questions, each with its own plan and drafts, worked on in one chat](docs/images/application-workspace.png)
+
+*One application, three questions. Each question has its own plan, gap questions and drafts, with its own length limit, and all of them are worked on in the one chat. The coach sees every question and draft in the application, so it will not build two answers on the same story.*
+
+![The story graph](docs/images/story-graph.png)
+
+*The story graph: your experiences, the qualities and people they share, and the applications drawing on them.*
+
+![The experience bank](docs/images/experience-bank.png)
+
+*The experience bank. Every story is a plain file on your computer, readable without the app.*
+
+![Local dictation settings](docs/images/dictation-settings.png)
+
+*Dictation runs on your own machine by default, with a local Whisper model that downloads once, after install. Sending audio to Deepgram is an opt-in setting, off unless you choose it.*
+
+*All screenshots use sample data.*
+
 ## Download
 
 | Platform | Get it |
 | --- | --- |
-| Windows | [EssayHarness.Setup.0.5.2.exe](https://github.com/edtpui/essayharness/releases/download/v0.5.2/EssayHarness.Setup.0.5.2.exe) |
-| macOS (Apple Silicon) | [EssayHarness-0.5.2-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.5.2/EssayHarness-0.5.2-arm64.dmg) |
-| macOS (Intel) | [EssayHarness-0.5.2.dmg](https://github.com/edtpui/essayharness/releases/download/v0.5.2/EssayHarness-0.5.2.dmg) |
-| Docker | `docker pull ghcr.io/edtpui/essayharness:0.5.2` |
+| Windows | [EssayHarness.Setup.0.6.0.exe](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness.Setup.0.6.0.exe) |
+| macOS (Apple Silicon) | [EssayHarness-0.6.0-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness-0.6.0-arm64.dmg) |
+| macOS (Intel) | [EssayHarness-0.6.0.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.0/EssayHarness-0.6.0.dmg) |
+| Docker | `docker pull ghcr.io/edtpui/essayharness:0.6.0` |
 
-Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.5.2 release](https://github.com/edtpui/essayharness/releases/tag/v0.5.2) for details.
+Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.0 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.0) for details.
 
 Dictation runs locally with a built-in Whisper engine. The first time you use it, the app downloads its speech model (about 142 MB) into the data folder; after that your audio is transcribed on your computer and is never sent anywhere. Settings also offers Deepgram dictation if you prefer it, but that sends your audio to Deepgram's servers and is not private.
 

@@ -14,6 +14,7 @@ import { HttpError, errorMessage } from "./errors";
 import { generateObject, resolveModel } from "./llm";
 import { EXTRACT_SYSTEM, ExtractResultSchema, extractPrompt, type ExtractResult } from "./prompts";
 import { byCreated, renderBankIndex, renderNote } from "./context";
+import { mapAllQuestions } from "./parts";
 import { assertId, newId, nowIso, withLock } from "./store";
 
 export type ExtractOperation = ExtractResult["operations"][number];
@@ -143,7 +144,7 @@ export async function createEntry(input: NewEntryInput): Promise<Entry> {
 		assertId(input.essayId);
 		const essay = await essays.require(input.essayId, "Essay");
 		if (input.questionId) {
-			const question = essay.questions.find((q) => q.id === input.questionId);
+			const question = essay.parts.flatMap((p) => p.questions).find((q) => q.id === input.questionId);
 			if (!question) throw new HttpError(404, "Question not found");
 			prompt ||= question.question;
 		}
@@ -173,11 +174,10 @@ export async function createEntry(input: NewEntryInput): Promise<Entry> {
 
 	if (input.essayId && input.questionId) {
 		await essays.update(input.essayId, "Essay", (e) => ({
-			...e,
-			updatedAt: now,
-			questions: e.questions.map((q) =>
+			...mapAllQuestions(e, (q) =>
 				q.id === input.questionId ? { ...q, status: "answered" as const, entryId: entry.id, answeredAt: now } : q,
 			),
+			updatedAt: now,
 		}));
 	}
 	if (input.interviewQuestionId) {
@@ -277,12 +277,9 @@ export async function deleteEntry(id: string): Promise<void> {
 	if (entry.essayId && entry.questionId) {
 		const essay = await essays.get(entry.essayId);
 		if (essay) {
-			await essays.update(essay.id, "Essay", (e) => ({
-				...e,
-				questions: e.questions.map((q) =>
-					q.entryId === id ? { ...q, status: "open" as const, entryId: null, answeredAt: null } : q,
-				),
-			}));
+			await essays.update(essay.id, "Essay", (e) =>
+				mapAllQuestions(e, (q) => (q.entryId === id ? { ...q, status: "open" as const, entryId: null, answeredAt: null } : q)),
+			);
 		}
 	}
 	if (entry.interviewQuestionId) {

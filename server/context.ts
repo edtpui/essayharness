@@ -1,4 +1,4 @@
-import { CATEGORY_LABELS, type Angle, type Entry, type Essay, type Experience, type Profile, type Question } from "@/lib/types";
+import { CATEGORY_LABELS, type Angle, type Entry, type Essay, type EssayPart, type Experience, type Profile, type Question } from "@/lib/types";
 import { formatLimit, truncate } from "@/lib/text";
 
 /* Renders the applicant's material into the tagged text the prompts expect.
@@ -66,17 +66,41 @@ export function renderProfile(p: Profile): string {
 export function renderBrief(essay: Essay): string {
 	const lines = [
 		essay.scholarship.trim() ? `Application or program: ${essay.scholarship.trim()}` : "",
-		`Essay: ${essay.title.trim()}`,
-		`Prompt:\n${essay.prompt.trim()}`,
-		`Length limit: ${formatLimit(essay.limit)}`,
+		`Application: ${essay.title.trim()}`,
+		essay.parts.length > 1 ? `This application has ${essay.parts.length} questions, worked on in this one chat. The question in focus is given separately.` : "",
 		essay.criteria.trim()
 			? `Selection criteria and values:\n${essay.criteria.trim()}`
 			: essay.criteriaResearch
 				? "Selection criteria and values: not provided. The applicant asked you to research them yourself: work them out from what you know about this application or program, present them to the applicant in the chat and get their confirmation before you rely on them, and if you cannot identify them, ask the applicant to provide them. Never invent criteria."
 				: "",
-		essay.notes.trim() ? `The applicant's notes for this essay:\n${essay.notes.trim()}` : "",
+		essay.notes.trim() ? `The applicant's notes for this application:\n${essay.notes.trim()}` : "",
 	].filter(Boolean);
 	return `<essay_brief>\n${lines.join("\n\n")}\n</essay_brief>`;
+}
+
+/** The question currently in focus: its prompt and its own length limit. */
+export function renderPart(essay: Essay, part: EssayPart): string {
+	const index = essay.parts.findIndex((p) => p.id === part.id);
+	const label = essay.parts.length > 1 ? `Question ${index + 1} of ${essay.parts.length}` : "The question";
+	return `<current_question note="${label} being worked on right now">\nPrompt:\n${part.prompt.trim()}\n\nLength limit: ${formatLimit(part.limit)}\n</current_question>`;
+}
+
+/** The sibling questions of the same application, with how far each has got,
+ *  so answers across one application stay coherent. */
+export function renderOtherParts(essay: Essay, activePartId: string): string {
+	const others = essay.parts.map((p, i) => ({ p, i })).filter(({ p }) => p.id !== activePartId);
+	if (!others.length) return "";
+	const lines = others.map(({ p, i }) => {
+		const latest = p.versions.at(-1);
+		const angle = p.plan?.angles[p.selectedAngle] ?? p.plan?.angles[0];
+		const status = latest
+			? `draft written, ${latest.words} words${angle ? `, built on the angle "${angle.title}"` : ""}`
+			: p.plan
+				? "planned, no draft yet"
+				: "not started";
+		return `Question ${i + 1}: ${truncate(p.prompt.trim(), 240)} — ${status}`;
+	});
+	return `<other_questions note="The other questions in this same application. The same readers will read every answer together, so do not build two answers on the same story unless the applicant asks for that.">\n${lines.join("\n")}\n</other_questions>`;
 }
 
 export interface AnswerPair {

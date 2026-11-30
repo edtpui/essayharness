@@ -8,16 +8,35 @@ import {
 	SettingsSchema,
 	type CredentialName,
 	type CredentialStatus,
+	type Essay,
 	type Interview,
 	type Profile,
 	type Settings,
 } from "@/lib/types";
 import { CREDENTIAL_IDS, credentialEnvVar } from "@/lib/providers";
-import { collection, nowIso, readSingleton, updateSingleton } from "./store";
+import { collection, nowIso, readSingleton, updateSingleton, type Collection } from "./store";
+import { normalizeEssay } from "./parts";
 
 export const entries = collection("entries", EntrySchema);
 export const experiences = collection("experiences", ExperienceSchema);
-export const essays = collection("essays", EssaySchema);
+
+const essaysBase = collection("essays", EssaySchema);
+
+/** Essays are normalized on every read and write: applications with several
+ *  questions carry them in `parts`, and essays saved before parts existed
+ *  gain a single part folded from their legacy fields. */
+export const essays: Collection<Essay> = {
+	get: async (id) => {
+		const essay = await essaysBase.get(id);
+		return essay ? normalizeEssay(essay) : null;
+	},
+	require: async (id, label) => normalizeEssay(await essaysBase.require(id, label)),
+	list: async () => (await essaysBase.list()).map(normalizeEssay),
+	put: (item) => essaysBase.put(normalizeEssay(item)),
+	update: async (id, label, fn) =>
+		normalizeEssay(await essaysBase.update(id, label, async (current) => fn(normalizeEssay(current)))),
+	remove: (id) => essaysBase.remove(id),
+};
 
 const defaultSettings = (): Settings => SettingsSchema.parse({});
 

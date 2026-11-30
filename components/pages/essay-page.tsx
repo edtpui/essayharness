@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ApiError, api, messageOf, streamGeneration, streamNdjson } from "@/lib/api";
-import type { Audit, ChatEvent, ChatMessage, Essay, Experience, Question, Version } from "@/lib/types";
+import type { Audit, ChatEvent, ChatMessage, Essay, EssayPart, Experience, Question, Version } from "@/lib/types";
 import { countCharacters, countWords, formatDateTime, formatLimit, formatUsd, measure } from "@/lib/text";
 import { BriefForm } from "../brief-form";
 import { DictationField } from "../dictation";
@@ -41,6 +41,7 @@ export function EssayPage({ id }: { id: string }) {
 	const [stream, setStream] = useState<string | null>(null);
 	const [versionId, setVersionId] = useState<string | null>(null);
 	const [editingBrief, setEditingBrief] = useState(false);
+	const [activePartId, setActivePartId] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
 		try {
@@ -70,8 +71,20 @@ export function EssayPage({ id }: { id: string }) {
 		return () => clearInterval(timer);
 	}, [run, busy, load]);
 
-	const versions = essay?.versions ?? [];
+	const parts: EssayPart[] = essay?.parts ?? [];
+	const part: EssayPart | null = parts.find((p) => p.id === activePartId) ?? parts[0] ?? null;
+	/** The essay with the focused question's working state in the top-level
+	 *  fields, which is the shape the side panels read. */
+	const partView: Essay | null =
+		essay && part
+			? { ...essay, prompt: part.prompt, limit: part.limit, plan: part.plan, selectedAngle: part.selectedAngle, questions: part.questions, versions: part.versions, audit: part.audit }
+			: essay;
+	const versions = part?.versions ?? [];
 	const selected = versions.find((v) => v.id === versionId) ?? versions.at(-1) ?? null;
+
+	useEffect(() => {
+		setVersionId(null);
+	}, [part?.id]);
 
 	const send = async (text: string, onAccepted: () => void): Promise<void> => {
 		setBusy("chat");
@@ -79,7 +92,7 @@ export function EssayPage({ id }: { id: string }) {
 		setStatus("Sending…");
 		setStream(null);
 		try {
-			await streamNdjson<ChatEvent>(`/api/essays/${id}/chat`, { text }, (event) => {
+			await streamNdjson<ChatEvent>(`/api/essays/${id}/chat`, { text, partId: part?.id }, (event) => {
 				switch (event.type) {
 					case "message":
 						if (event.message.role === "user") onAccepted();
@@ -127,19 +140,19 @@ export function EssayPage({ id }: { id: string }) {
 
 	const plan = () =>
 		withBusy("plan", async () => {
-			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/plan`, { method: "POST" })).essay);
+			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/plan`, { method: "POST", body: { partId: part?.id } })).essay);
 		});
 
 	const audit = () =>
 		withBusy("audit", async () => {
-			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/audit`, { body: { versionId: selected?.id } })).essay);
+			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/audit`, { body: { versionId: selected?.id, partId: part?.id } })).essay);
 		});
 
 	const tighten = () =>
 		withBusy("tighten", async () => {
 			setStream("");
 			const result: { version?: Version; error?: string } = {};
-			await streamGeneration(`/api/essays/${id}/generate`, { mode: "tighten", baseVersionId: selected?.id }, (event) => {
+			await streamGeneration(`/api/essays/${id}/generate`, { mode: "tighten", baseVersionId: selected?.id, partId: part?.id }, (event) => {
 				if (event.type === "delta") setStream((s) => (s ?? "") + event.text);
 				else if (event.type === "done") result.version = event.version;
 				else result.error = event.message;
@@ -177,7 +190,9 @@ export function EssayPage({ id }: { id: string }) {
 						← Essays
 					</Link>
 					<h1 className="mt-1 max-w-[48ch]">{essay.title}</h1>
-					<p className="mt-1 text-sm text-muted">{[essay.scholarship, formatLimit(essay.limit)].filter(Boolean).join(", ")}</p>
+					<p className="mt-1 text-sm text-muted">
+						{[essay.scholarship, parts.length > 1 ? `${parts.length} questions` : formatLimit(essay.limit)].filter(Boolean).join(", ")}
+					</p>
 				</div>
 				<div className="flex items-center gap-3 text-xs text-muted">
 					{cost > 0 && <span title="Estimated from list prices">≈ {formatUsd(cost)} spent on this essay</span>}
@@ -206,12 +221,28 @@ export function EssayPage({ id }: { id: string }) {
 				</Notice>
 			)}
 
+			{parts.length > 1 && part && <PartTabs parts={parts} activeId={part.id} onSelect={setActivePartId} />}
+
 			<div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-				<ChatPanel essay={essay} busy={busy === "chat"} disabled={working && busy !== "chat"} status={status} onSend={send} onStop={stop} onShowVersion={setVersionId} />
+				<ChatPanel
+					essay={essay}
+					part={part}
+					partIndex={part ? parts.findIndex((p) => p.id === part.id) : 0}
+					busy={busy === "chat"}
+					disabled={working && busy !== "chat"}
+					status={status}
+					onSend={send}
+					onStop={stop}
+					onShowVersion={(vid) => {
+						const owner = parts.find((p) => p.versions.some((v) => v.id === vid));
+						if (owner) setActivePartId(owner.id);
+						setVersionId(vid);
+					}}
+				/>
 
 				<div className="min-w-0">
 					<DraftPanel
-						essay={essay}
+						essay={partView!}
 						selected={selected}
 						stream={stream}
 						busy={busy}
@@ -222,21 +253,22 @@ export function EssayPage({ id }: { id: string }) {
 						onStop={stop}
 						onAudit={audit}
 						onManualSave={async (text) => {
-							const { essay: next } = await api<{ essay: Essay }>(`/api/essays/${id}/versions`, { body: { text } });
+							const { essay: next } = await api<{ essay: Essay }>(`/api/essays/${id}/versions`, { body: { text, partId: part?.id } });
 							setEssay(next);
-							setVersionId(next.versions.at(-1)?.id ?? null);
+							const np = next.parts.find((p) => p.id === part?.id);
+							setVersionId(np?.versions.at(-1)?.id ?? null);
 						}}
 					/>
 
 					<PlanPanel
-						essay={essay}
+						essay={partView!}
 						titles={titles}
 						busy={busy === "plan"}
 						disabled={working}
 						onPlan={plan}
 						onSelect={async (index) => {
 							try {
-								setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/angle`, { method: "PUT", body: { index } })).essay);
+								setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/angle`, { method: "PUT", body: { index, partId: part?.id } })).essay);
 							} catch (err) {
 								setError(messageOf(err));
 							}
@@ -244,7 +276,7 @@ export function EssayPage({ id }: { id: string }) {
 					/>
 
 					<QuestionList
-						essay={essay}
+						essay={partView!}
 						onStatus={async (q, next) => {
 							try {
 								setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/questions/${q.id}`, { method: "PATCH", body: { status: next } })).essay);
@@ -305,6 +337,40 @@ export function EssayPage({ id }: { id: string }) {
 	);
 }
 
+/* ---------- question tabs ---------- */
+
+function PartTabs({ parts, activeId, onSelect }: { parts: EssayPart[]; activeId: string; onSelect: (id: string) => void }) {
+	return (
+		<div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Questions in this application">
+			{parts.map((p, i) => {
+				const latest = p.versions.at(-1);
+				const open = p.questions.filter((q) => q.status === "open").length;
+				const status = latest ? `${latest.words} words drafted` : p.plan ? "Planned" : "Not started";
+				const active = p.id === activeId;
+				return (
+					<button
+						key={p.id}
+						type="button"
+						role="tab"
+						aria-selected={active}
+						onClick={() => onSelect(p.id)}
+						className={cx("rounded-md border px-3 py-2 text-left text-sm", active ? "border-accent bg-accent-wash" : "border-rule bg-paper hover:bg-paper-2")}
+					>
+						<span className="font-medium">Question {i + 1}</span>
+						<span className="block max-w-[26ch] truncate text-xs text-muted" title={p.prompt}>
+							{p.prompt}
+						</span>
+						<span className="mt-0.5 block text-xs text-muted">
+							{status}
+							{open > 0 ? ` · ${open} open` : ""}
+						</span>
+					</button>
+				);
+			})}
+		</div>
+	);
+}
+
 /* ---------- chat ---------- */
 
 const SUGGESTIONS = [
@@ -315,6 +381,8 @@ const SUGGESTIONS = [
 
 function ChatPanel({
 	essay,
+	part,
+	partIndex,
 	busy,
 	disabled,
 	status,
@@ -323,6 +391,8 @@ function ChatPanel({
 	onShowVersion,
 }: {
 	essay: Essay;
+	part: EssayPart | null;
+	partIndex: number;
 	busy: boolean;
 	disabled: boolean;
 	status: string | null;
@@ -332,7 +402,17 @@ function ChatPanel({
 }) {
 	const [text, setText] = useLocalDraft(`chat-${essay.id}`);
 	const listRef = useRef<HTMLDivElement>(null);
-	const versionNumber = useMemo(() => new Map(essay.versions.map((v, i) => [v.id, i + 1])), [essay.versions]);
+	const multi = essay.parts.length > 1;
+	const versionLabel = useMemo(() => {
+		const map = new Map<string, string>();
+		essay.parts.forEach((p, pi) => {
+			p.versions.forEach((v, vi) => {
+				map.set(v.id, multi ? `Q${pi + 1} draft v${vi + 1}` : `draft v${vi + 1}`);
+			});
+		});
+		return map;
+	}, [essay.parts, multi]);
+	const partLabel = useMemo(() => new Map(essay.parts.map((p, i) => [p.id, `Q${i + 1}`])), [essay.parts]);
 
 	useEffect(() => {
 		const el = listRef.current;
@@ -347,6 +427,14 @@ function ChatPanel({
 
 	return (
 		<section className="flex min-w-0 flex-col panel bg-paper-2 lg:sticky lg:top-[calc(var(--bar-height)+16px)] lg:h-[calc(100vh-var(--bar-height)-10rem)]">
+			{multi && part && (
+				<div className="border-b border-rule px-4 py-2 text-xs text-muted">
+					Working on <span className="font-medium text-ink">Question {partIndex + 1} of {essay.parts.length}</span>
+					<span className="mt-0.5 block truncate" title={part.prompt}>
+						{part.prompt}
+					</span>
+				</div>
+			)}
 			<div ref={listRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-live="polite">
 				{essay.messages.length === 0 && (
 					<div className="text-sm">
@@ -372,15 +460,21 @@ function ChatPanel({
 					m.role === "user" ? (
 						<div key={m.id} className="flex flex-col items-end">
 							<p className="max-w-[85%] rounded-lg bg-accent-wash px-3 py-2 text-sm whitespace-pre-wrap">{m.text}</p>
-							{m.entryId && <span className="mt-1 text-xs text-muted">Saved to your bank</span>}
+							{(m.entryId || (multi && m.partId)) && (
+								<span className="mt-1 text-xs text-muted">
+									{multi && m.partId ? `${partLabel.get(m.partId) ?? ""}${m.entryId ? " · " : ""}` : ""}
+									{m.entryId ? "Saved to your bank" : ""}
+								</span>
+							)}
 						</div>
 					) : (
 						<div key={m.id} className="max-w-[95%] text-sm">
 							<p className="whitespace-pre-wrap">{m.text}</p>
 							<div className="mt-1 flex flex-wrap items-center gap-2">
-								{m.versionId && versionNumber.has(m.versionId) && (
+								{multi && m.partId && <span className="text-xs text-muted">{partLabel.get(m.partId)}</span>}
+								{m.versionId && versionLabel.has(m.versionId) && (
 									<button type="button" className="text-xs text-accent underline" onClick={() => onShowVersion(m.versionId!)}>
-										Show draft v{versionNumber.get(m.versionId)}
+										Show {versionLabel.get(m.versionId)}
 									</button>
 								)}
 								{m.error && <span className="text-xs text-error">{m.error}</span>}
@@ -431,7 +525,17 @@ function BriefView({ essay }: { essay: Essay }) {
 	const [open, setOpen] = useState(false);
 	return (
 		<div className="panel px-3 py-3 text-sm">
-			<p className="whitespace-pre-wrap">{essay.prompt}</p>
+			{essay.parts.map((p, i) => (
+				<div key={p.id} className={i > 0 ? "mt-3 border-t border-rule pt-3" : ""}>
+					{essay.parts.length > 1 && (
+						<p className="text-xs font-medium text-muted">
+							Question {i + 1}
+							{p.limit ? `, limit ${formatLimit(p.limit)}` : ""}
+						</p>
+					)}
+					<p className="whitespace-pre-wrap">{p.prompt}</p>
+				</div>
+			))}
 			{(essay.criteria || essay.notes || (essay.criteriaResearch && !essay.criteria)) && (
 				<>
 					<button type="button" className="text-button mt-1" onClick={() => setOpen((o) => !o)}>

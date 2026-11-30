@@ -14,6 +14,7 @@ interface EssaySummary {
 	title: string;
 	scholarship: string;
 	limit: Limit | null;
+	questions: number;
 	updatedAt: string;
 	planned: boolean;
 	openQuestions: number;
@@ -46,11 +47,11 @@ export function EssaysPage() {
 		<>
 			<PageHeader
 				title="Essays"
-				description="One entry per application question. The agent plans from your bank, asks about what's missing, then drafts in your voice."
+				description="One entry per application. If an application asks several questions, add them all to one entry and work on them in the same chat."
 				actions={
 					!creating && (
 						<Button variant="primary" onClick={() => setCreating(true)}>
-							New essay
+							New application
 						</Button>
 					)
 				}
@@ -58,9 +59,9 @@ export function EssaysPage() {
 			{error && <Notice className="mb-4">{error}</Notice>}
 			{creating && (
 				<div className="mb-8 panel p-4">
-					<h2 className="mb-3 text-md font-semibold">New essay</h2>
+					<h2 className="mb-3 text-md font-semibold">New application</h2>
 					<BriefForm
-						submitLabel="Create essay"
+						submitLabel="Create application"
 						onSubmit={async (input) => {
 							const { essay } = await api<{ essay: Essay }>("/api/essays", { body: input });
 							router.push(`/essays/${essay.id}`);
@@ -81,7 +82,7 @@ export function EssaysPage() {
 								<div className="min-w-0 flex-1">
 									<p className="text-sm font-medium">{e.title}</p>
 									<p className="text-xs text-muted">
-										{[e.scholarship, formatLimit(e.limit), `updated ${formatDate(e.updatedAt)}`].filter(Boolean).join(", ")}
+										{[e.scholarship, e.questions > 1 ? `${e.questions} questions` : formatLimit(e.limit), `updated ${formatDate(e.updatedAt)}`].filter(Boolean).join(", ")}
 									</p>
 								</div>
 								<div className="flex items-center gap-2 text-xs">
