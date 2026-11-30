@@ -17,7 +17,7 @@
 // scripts/stage-standalone.mjs), and Node's lookup walks up from
 // server.js and finds them there with no environment help.
 
-import { app, BrowserWindow, dialog, utilityProcess } from "electron";
+import { app, BrowserWindow, dialog, shell, utilityProcess } from "electron";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,10 @@ function startServer() {
 		NODE_ENV: "production",
 		HOSTNAME: HOST,
 		PORT: String(PORT),
+		// The server compares this against the newest GitHub release to
+		// tell the user when an update is out (Settings, and a notice at
+		// the top of the app).
+		SE_APP_VERSION: app.getVersion(),
 	};
 	if (app.isPackaged) {
 		// The local dictation engine ships as resources/whisper. It is a
@@ -97,6 +101,45 @@ function createWindow() {
 		width: 1200,
 		height: 800,
 		title: "EssayHarness",
+	});
+	// Links to the outside world (a release page, a source) open in the
+	// user's browser, never by navigating the app window away from the
+	// local server.
+	mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+		if (url.startsWith(HOME_URL)) return { action: "allow" };
+		void shell.openExternal(url);
+		return { action: "deny" };
+	});
+	// An update download started from the in-app notice lands here: save
+	// the installer to Downloads without a file dialog, show progress in
+	// the title, and offer to open it when it arrives. Other downloads
+	// (bank exports and the like) keep Electron's default behaviour.
+	mainWindow.webContents.session.on("will-download", (_event, item) => {
+		const filename = item.getFilename();
+		if (!/\.(dmg|exe|msi)$/i.test(filename)) return;
+		const savePath = path.join(app.getPath("downloads"), filename);
+		item.setSavePath(savePath);
+		item.on("updated", (_e, state) => {
+			if (!mainWindow || state !== "progressing") return;
+			const total = item.getTotalBytes();
+			const pct = total > 0 ? Math.round((item.getReceivedBytes() / total) * 100) : 0;
+			mainWindow.setTitle(`EssayHarness — downloading update, ${pct}%`);
+		});
+		item.once("done", (_e, state) => {
+			if (mainWindow) mainWindow.setTitle("EssayHarness");
+			if (state !== "completed" || !mainWindow) return;
+			void dialog
+				.showMessageBox(mainWindow, {
+					type: "info",
+					message: "The EssayHarness update has downloaded.",
+					detail: "Open the installer to finish updating. Your experience bank, essays, and settings are kept.",
+					buttons: ["Open installer", "Later"],
+					defaultId: 0,
+				})
+				.then(({ response }) => {
+					if (response === 0) void shell.openPath(savePath);
+				});
+		});
 	});
 	mainWindow.loadURL(HOME_URL);
 	mainWindow.on("closed", () => {

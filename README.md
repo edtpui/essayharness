@@ -84,6 +84,8 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.0 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.0) for details.
 
+The app checks for new versions itself: when one is out, a notice appears at the top of the app with a download button, and the desktop app downloads the installer and offers to open it when it arrives. You can check by hand any time in **Settings**, under Updates. Installing an update keeps your experience bank, essays, and settings.
+
 Dictation runs locally with a built-in Whisper engine. The first time you use it, the app downloads its speech model (about 142 MB) into the data folder; after that your audio is transcribed on your computer and is never sent anywhere. Settings also offers Deepgram dictation if you prefer it, but that sends your audio to Deepgram's servers and is not private.
 
 ### First launch on macOS

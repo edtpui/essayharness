@@ -7,6 +7,7 @@ import type { CredentialName, CredentialStatus, ModelRef, Provider, Settings, Se
 import { DICTATION_LANGUAGES, formatDateTime, formatUsd } from "@/lib/text";
 import { useApp } from "../app-context";
 import { WhisperModelDownload } from "../dictation";
+import { UpdateSection } from "../update-section";
 import { Badge, Button, Field, Notice, PageHeader, Section, Select, TextInput } from "../ui";
 
 const suggested = (provider: Provider): string[] => providerInfo(provider)?.models ?? [];
@@ -22,6 +23,9 @@ export function SettingsPage() {
 			<ModelSettings key={JSON.stringify(view.settings)} view={view} onSaved={setView} />
 			<KeySettings view={view} onChanged={refresh} />
 			<UsageSection />
+			<Section title="Updates" description="The app checks GitHub for new versions on its own and shows a notice when one is out. Installing an update keeps everything in your data folder.">
+				<UpdateSection />
+			</Section>
 			<Section title="Your data" description="Everything is plain JSON in one folder. Back it up like any important document.">
 				<div className="panel px-3 py-3 text-sm">
 					<p className="mono text-sm break-all text-ink">{view.dataDir}</p>

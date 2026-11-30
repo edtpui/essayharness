@@ -450,6 +450,23 @@ export interface GraphEdge {
 	kind: "shows" | "involves" | "uses" | "from";
 }
 
+/** The result of an update check against the project's GitHub releases. */
+export interface UpdateInfo {
+	/** The version that is running, or null when it cannot be determined. */
+	current: string | null;
+	/** The newest released version, or null when no check has succeeded. */
+	latest: string | null;
+	updateAvailable: boolean;
+	/** The release page, for reading what changed. */
+	releaseUrl: string | null;
+	/** The installer for this machine, or null when the release has none
+	 * (Linux and Docker update from the release page instead). */
+	downloadUrl: string | null;
+	checkedAt: string | null;
+	/** Why the check could not be completed, or "" when it could. */
+	error: string;
+}
+
 export interface GraphData {
 	nodes: GraphNode[];
 	edges: GraphEdge[];
