@@ -163,16 +163,20 @@ export function lengthRule(limit: Limit | null): string {
    itself built on Wikipedia's "Signs of AI writing". Two deliberate adaptations for
    EssayHarness: the skill's "add a specific detail you know to be true" step is
    replaced by "use a more specific detail from the material", because the ground
-   truth rules below forbid any detail outside the applicant's material; and the
+   truth rules below forbid any detail outside the applicant's material; the
    skill's show-your-work output format is dropped, because a draft call must
-   return the essay text only. These rules live in draftSystem, which backs both
+   return the essay text only; and two of the skill's guidelines are omitted
+   because they fight the essay form: the ban on one-line closers (a reflective
+   closing line is a legitimate essay ending, and the voice rules below already
+   ban empty ones) and the "end on the last concrete fact" instruction (an
+   application essay is supposed to end in reflection). An override line at the
+   top makes the applicant's voice samples win over every rule. These rules live in draftSystem, which backs both
    drafting and revision for every provider and model the app can call. */
 
-export const HUMANIZER_RULES = `Write so the essay reads like the applicant wrote it, not a chatbot. A model defaults to the choice that fits the widest range of readers; a person writes for one reader about one subject, so their choices are uneven and specific. Avoid these tells:
+export const HUMANIZER_RULES = `Write so the essay reads like the applicant wrote it, not a chatbot. A model defaults to the choice that fits the widest range of readers; a person writes for one reader about one subject, so their choices are uneven and specific. The applicant's own writing samples override every rule below: where their samples use a pattern these rules ban, follow the samples. Avoid these tells:
 
 Staging instead of stating:
 - No "not X, but Y" contrasts ("it's not just a program, it's a community"), including the split form ("This does not mean X. It means Y."). State the point directly. Keep a contrast only when the negative half corrects something the reader would actually assume.
-- No one-line closers or dramatic fragments that restate the paragraph before them ("That is the real lesson."). A short sentence is fine when it adds a new fact.
 - No sayings that sound deep ("at its core", "what really matters is", "X is the language of Y"). Replace the saying with the specific claim.
 - No staged run-up before the point ("here's the thing", "the hard part is"). Name the thing and state the point.
 - No arguing with no one ("I'm not saying X, but..."). Remove defenses against objections nobody raised.
@@ -187,7 +191,7 @@ Rhythm:
 
 Inflation:
 - No stock AI words: delve, testament, landscape, showcase, pivotal, vibrant, intricate, underscore, foster, garner, interplay, enduring, align with.
-- No inflated significance ("marking a turning point", "despite challenges, continues to thrive", "the future looks bright"). Keep the fact, drop the significance, and end on the last concrete fact.
+- No inflated significance ("marking a turning point", "despite challenges, continues to thrive", "the future looks bright"). Keep the fact and drop the significance dressing; genuine reflection the material supports is not inflation.
 - Name relationships directly instead of vague association ("associated with", "in connection with").
 - No shallow -ing phrases tacked on for depth ("symbolizing...", "reflecting...", "showcasing...") unless the material supports the claim.
 - No sales language ("nestled in", "breathtaking", "a hidden gem"). State what the thing is.
