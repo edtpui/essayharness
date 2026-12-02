@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.6.1"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/edtpui/essayharness/releases/tag/v0.6.2"><img src="https://img.shields.io/github/v/release/edtpui/essayharness?color=e8a33d&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edtpui/essayharness?style=flat-square" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/edtpui/essayharness/releases"><img src="https://img.shields.io/github/downloads/edtpui/essayharness/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/edtpui/essayharness/stargazers"><img src="https://img.shields.io/github/stars/edtpui/essayharness?style=flat-square" alt="GitHub stars"></a>
@@ -29,7 +29,7 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 ## Why EssayHarness
 
 - **Grounded, not generated.** Drafts are built only from your bank and your answers. A built-in fact check lists anything a draft claims that your material doesn't support.
-- **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day.
+- **Your voice.** The drafter writes from your dictated notes, your saved quotes, and writing samples you mark, so essays read like you on your best day. Its drafting rules include the [Humanizer](https://github.com/blader/humanizer) anti-AI-tell patterns, so drafts avoid the stock phrases and rhythms that make model writing sound like model writing.
 - **Local first.** Everything is plain files in one folder on your machine. Bring your own model key, or run fully local models through Ollama; dictation is transcribed on your computer too, so nothing needs to leave the machine.
 - **Open source, no subscription.** Comparable tools are hosted services that store your stories on their servers and charge by the month. EssayHarness is open source (AGPL-3.0), free to download, and the only ongoing cost is your own model key, if you use one.
 - **One bank, every application.** Tell a story once and reuse it across your Common App essay, scholarship applications, personal statements, club and society executive applications, research program statements, and the written questions on job and co-op applications.
@@ -81,12 +81,12 @@ Your bank stores each experience with the qualities it shows: skills, outcomes, 
 
 | Platform | Get it |
 | --- | --- |
-| Windows | [EssayHarness.Setup.0.6.1.exe](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness.Setup.0.6.1.exe) |
-| macOS (Apple Silicon) | [EssayHarness-0.6.1-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness-0.6.1-arm64.dmg) |
-| macOS (Intel) | [EssayHarness-0.6.1.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.1/EssayHarness-0.6.1.dmg) |
-| Docker | `docker pull ghcr.io/edtpui/essayharness:0.6.1` |
+| Windows | [EssayHarness.Setup.0.6.2.exe](https://github.com/edtpui/essayharness/releases/download/v0.6.2/EssayHarness.Setup.0.6.2.exe) |
+| macOS (Apple Silicon) | [EssayHarness-0.6.2-arm64.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.2/EssayHarness-0.6.2-arm64.dmg) |
+| macOS (Intel) | [EssayHarness-0.6.2.dmg](https://github.com/edtpui/essayharness/releases/download/v0.6.2/EssayHarness-0.6.2.dmg) |
+| Docker | `docker pull ghcr.io/edtpui/essayharness:0.6.2` |
 
-Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.1 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.1) for details.
+Builds are currently unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. On Windows, click **More info**, then **Run anyway**. On macOS, follow the steps below. See the [v0.6.2 release](https://github.com/edtpui/essayharness/releases/tag/v0.6.2) for details.
 
 The app checks for new versions itself: when one is out, a notice appears at the top of the app with a download button, and the desktop app downloads the installer and offers to open it when it arrives. You can check by hand any time in **Settings**, under Updates. Installing an update keeps your experience bank, essays, and settings.
 
