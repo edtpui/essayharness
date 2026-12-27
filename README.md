@@ -20,9 +20,9 @@ Your own API keys, dictation transcribed on your own machine, plain-file local s
 
 ## Demo
 
-[![Watch the EssayHarness demo](https://img.youtube.com/vi/P5KQ3xtCB6Q/hqdefault.jpg)](https://youtu.be/P5KQ3xtCB6Q)
+[![Watch the EssayHarness demo](https://img.youtube.com/vi/ItbbpO_UVjE/hqdefault.jpg)](https://youtu.be/ItbbpO_UVjE)
 
-[Watch the demo on YouTube](https://youtu.be/P5KQ3xtCB6Q)
+[Watch the demo on YouTube](https://youtu.be/ItbbpO_UVjE)
 
 **Why experiences win essays**
 
