@@ -139,7 +139,7 @@ export function BankPage() {
 				</div>
 			)}
 
-			<Section title={`Experiences${list ? ` (${list.length})` : ""}`}>
+			<Section tour="bank" title={`Experiences${list ? ` (${list.length})` : ""}`}>
 				<div className="mb-3 flex flex-wrap gap-1.5">
 					<CategoryChip active={category === "all"} onClick={() => setCategory("all")} label="All" count={list?.length ?? 0} />
 					{CATEGORIES.map((c) => (

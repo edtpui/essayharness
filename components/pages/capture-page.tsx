@@ -159,7 +159,7 @@ export function CapturePage() {
 				description="Talk through anything: a story, a job, a setback, a person, a goal. Notes are saved on this computer and sorted into your experience bank, which every essay draws from."
 			/>
 
-			<div ref={boxRef} className="mb-8 scroll-mt-6 panel p-4">
+			<div ref={boxRef} data-tour="capture" className="mb-8 scroll-mt-6 panel p-4">
 				{draft.prompt && (
 					<div className="mb-3 flex items-start justify-between gap-3 rounded-md bg-accent-wash px-3 py-2 text-sm text-accent">
 						<p>
@@ -197,7 +197,7 @@ export function CapturePage() {
 
 			{loadError && <Notice className="mb-6">{loadError}</Notice>}
 
-			<div className="grid gap-x-8 lg:grid-cols-2">
+			<div data-tour="prompts" className="grid gap-x-8 lg:grid-cols-2">
 				<InterviewSection interview={interview} onAnswer={choosePrompt} onChange={setInterview} />
 				<Section title="Starting points" description="Pick one to answer, or just talk.">
 					<ul className="divide-y divide-rule panel">
@@ -348,6 +348,7 @@ function ImportSection({ onImported }: { onImported: () => Promise<void> }) {
 			description="Past essays, personal statements, stories, a résumé (.docx, .pdf, .txt or .md, up to 20 at once). Each one is added to your experience bank and the graph, and the coach reviews it."
 		>
 			<div
+				data-tour="upload"
 				onDragOver={(e) => {
 					e.preventDefault();
 					setDragging(true);

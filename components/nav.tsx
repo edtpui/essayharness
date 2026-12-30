@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useApp } from "./app-context";
+import { useApp, useNeedsKey } from "./app-context";
 import { ThemeSwitch } from "./theme-switch";
 import { cx } from "./ui";
 
@@ -22,7 +22,7 @@ function isActive(pathname: string, href: string): boolean {
 export function Nav() {
 	const pathname = usePathname();
 	const { view, loadError } = useApp();
-	const needsKey = view && view.settings.mainModel.provider !== "custom" && (view.credentials[view.settings.mainModel.provider]?.source ?? "none") === "none";
+	const needsKey = useNeedsKey();
 
 	return (
 		<header className="sticky top-0 z-(--z-sticky-nav) border-b border-rule bg-paper/95 backdrop-blur-sm">

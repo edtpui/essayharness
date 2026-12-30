@@ -114,9 +114,10 @@ export function PageHeader({ title, description, actions }: { title: string; des
 	);
 }
 
-export function Section({ title, description, actions, children, className }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+/** `tour` names the section as a stop on the first-time tour (lib/tour.ts). */
+export function Section({ title, description, actions, children, className, tour }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; tour?: string }) {
 	return (
-		<section className={cx("mb-10", className)}>
+		<section data-tour={tour} className={cx("mb-10", className)}>
 			<div className="mb-3 flex flex-wrap items-end justify-between gap-2">
 				<div className="min-w-0">
 					<h2>{title}</h2>

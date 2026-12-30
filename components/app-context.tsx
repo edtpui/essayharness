@@ -60,6 +60,13 @@ export function useDictationSettings(): {
 	};
 }
 
+/** True once settings are loaded and the writing model still has no API key. */
+export function useNeedsKey(): boolean {
+	const { view } = useApp();
+	if (!view || view.settings.mainModel.provider === "custom") return false;
+	return (view.credentials[view.settings.mainModel.provider]?.source ?? "none") === "none";
+}
+
 export function useModelLabel(): string {
 	const { view } = useApp();
 	if (!view) return "";

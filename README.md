@@ -130,6 +130,8 @@ Open http://127.0.0.1:3400 and add your keys in **Settings**:
 - **Anthropic** for Claude (the default writing model is `claude-opus-5-5`), or any of the other API-key providers available (OpenAI, Google Gemini, OpenRouter, xAI, Mistral, DeepSeek, Groq, Together, Fireworks, Cerebras, Hugging Face, NVIDIA, Baseten, Vercel AI Gateway, OpenCode, Meta, Moonshot, Kimi, MiniMax, Z.AI, Ant Ling, Qwen and Xiaomi token plans), or any **OpenAI-compatible endpoint** — e.g. Ollama at `http://localhost:11434/v1` for fully local models. A second, cheaper model can be set for sorting notes.
 - **Deepgram** (optional) only if you switch dictation away from the built-in local engine in Settings. The key needs **Member** permission or higher, because the app mints short-lived browser tokens from it (`/v1/auth/grant`); audio goes from the browser to Deepgram directly and never through this server. Deepgram dictation is not private: your audio is transcribed on Deepgram's servers. The local Whisper engine is the safer option and needs no key.
 
+The first time you open the app with an empty bank, it offers a one-minute tour. You can take it again from **Settings**.
+
 For a production build: `npm run build` then `npm start` (both bind to 127.0.0.1:3400).
 
 Keys can also come from environment variables (see `.env.example`); a key saved in Settings wins.
@@ -144,6 +146,7 @@ Everything lives in one folder, `%USERPROFILE%\.essayharness` by default (set `S
 | `experiences/` | the bank |
 | `essays/` | briefs, plans, questions, every draft version, the latest fact check |
 | `profile.json`, `interview.json`, `settings.json` | as named |
+| `onboarding.json` | whether you have seen the first-time tour |
 | `credentials.json` | API keys (never sent to the browser) |
 | `usage.jsonl` | one line per model call, with estimated cost for Claude models |
 

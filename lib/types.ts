@@ -387,6 +387,8 @@ export interface SettingsView {
 	credentials: Record<string, CredentialStatus>;
 	dataDir: string;
 	whisper: WhisperStatus;
+	/** True for a first-time user: offer the guided tour. */
+	offerTour: boolean;
 }
 
 export const USAGE_TASKS = ["extract", "plan", "interview", "draft", "revise", "tighten", "audit", "chat", "review", "test"] as const;

@@ -7,6 +7,7 @@ import type { CredentialName, CredentialStatus, ModelRef, Provider, Settings, Se
 import { DICTATION_LANGUAGES, formatDateTime, formatUsd } from "@/lib/text";
 import { useApp } from "../app-context";
 import { WhisperModelDownload } from "../dictation";
+import { useTour } from "../tour";
 import { UpdateSection } from "../update-section";
 import { Badge, Button, Field, Notice, PageHeader, Section, Select, TextInput } from "../ui";
 
@@ -16,6 +17,7 @@ const FEATURED = ["anthropic", "openai", "google", "openrouter", "custom"];
 
 export function SettingsPage() {
 	const { view, refresh, setView, loadError } = useApp();
+	const { start } = useTour();
 	if (!view) return loadError ? <Notice>{loadError}</Notice> : <p className="text-sm text-muted">Loading…</p>;
 	return (
 		<>
@@ -23,6 +25,9 @@ export function SettingsPage() {
 			<ModelSettings key={JSON.stringify(view.settings)} view={view} onSaved={setView} />
 			<KeySettings view={view} onChanged={refresh} />
 			<UsageSection />
+			<Section title="Tour" description="The short walk through the app from the first time you opened it.">
+				<Button onClick={start}>Take the tour</Button>
+			</Section>
 			<Section title="Updates" description="The app checks GitHub for new versions on its own and shows a notice when one is out. Installing an update keeps everything in your data folder.">
 				<UpdateSection />
 			</Section>
@@ -35,6 +40,7 @@ export function SettingsPage() {
 							["experiences/", "the bank"],
 							["essays/", "briefs, plans, chats and every draft"],
 							["profile.json", "about you"],
+							["onboarding.json", "whether you have seen the tour"],
 							["settings.json", "models and options"],
 							["credentials.json", "API keys"],
 							["usage.jsonl", "one line per model call"],
@@ -153,7 +159,9 @@ function ModelSettings({ view, onSaved }: { view: SettingsView; onSaved: (view: 
 	return (
 		<Section title="Models" description="The writing model plans, asks questions, drafts and fact-checks. Claude Opus 5.5 is the default.">
 			<div className="grid gap-4 panel p-4">
-				<ModelPicker label="Writing model" value={form.mainModel} onChange={(ref) => set("mainModel", ref)} customName={form.customName} />
+				<div data-tour="model">
+					<ModelPicker label="Writing model" value={form.mainModel} onChange={(ref) => set("mainModel", ref)} customName={form.customName} />
+				</div>
 				<label className="flex items-center gap-2 text-sm">
 					<input type="checkbox" checked={separate} onChange={(e) => (setSaved(false), setSeparate(e.target.checked))} />
 					Use a different model for sorting notes into the bank
@@ -260,7 +268,7 @@ function KeySettings({ view, onChanged }: { view: SettingsView; onChanged: () =>
 	];
 	const addable = PROVIDER_LIST.filter((p) => !shown.includes(p.id));
 	return (
-		<Section title="API keys" description="Saved in credentials.json in your data folder. A key set as an environment variable is used when none is saved here.">
+		<Section tour="keys" title="API keys" description="Saved in credentials.json in your data folder. A key set as an environment variable is used when none is saved here.">
 			<ul className="divide-y divide-rule panel">
 				{shown.map((id) => (
 					<KeyRow key={id} row={keyRowFor(id, s.customName)} status={view.credentials[id] ?? { source: "none", hint: "" }} onChanged={onChanged} />

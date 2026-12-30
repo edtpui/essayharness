@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Familjen_Grotesk, IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
 import { AppProvider } from "@/components/app-context";
 import { Nav } from "@/components/nav";
+import { TourProvider } from "@/components/tour";
 import { UpdateBanner } from "@/components/update-banner";
 import { THEME_SCRIPT } from "@/components/theme-switch";
 import "./globals.css";
@@ -25,9 +26,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 			</head>
 			<body className="min-h-screen">
 				<AppProvider>
-					<Nav />
-					<UpdateBanner />
-					<main className="container py-8">{children}</main>
+					<TourProvider>
+						<Nav />
+						<UpdateBanner />
+						<main className="container py-8">{children}</main>
+					</TourProvider>
 				</AppProvider>
 			</body>
 		</html>

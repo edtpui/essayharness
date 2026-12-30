@@ -178,7 +178,18 @@ export function collection<T extends { id: string }>(name: CollectionName, schem
 	return api;
 }
 
-export type SingletonName = "settings" | "credentials" | "profile" | "interview";
+/** Whether a collection holds any record, without reading them. */
+export async function hasRecords(name: CollectionName): Promise<boolean> {
+	try {
+		const names = await fs.readdir(path.join(dataDir(), name));
+		return names.some((n) => n.endsWith(".json") && ID_PATTERN.test(n.slice(0, -5)));
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw err;
+	}
+}
+
+export type SingletonName = "settings" | "credentials" | "profile" | "interview" | "onboarding";
 
 export function singletonPath(name: SingletonName): string {
 	return path.join(dataDir(), `${name}.json`);

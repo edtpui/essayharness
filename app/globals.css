@@ -333,6 +333,52 @@ textarea.field {
 	background: var(--color-error);
 }
 
+/* The first-time tour: a full-window dialog holding the outline and the card. */
+.tour {
+	position: fixed;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	max-width: none;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	overflow: hidden;
+	background: none;
+	color: var(--color-ink);
+}
+.tour::backdrop {
+	background: none;
+}
+.tour-shade,
+.tour-spot {
+	--shade: oklch(12% 0.02 262 / 0.6);
+	position: absolute;
+	pointer-events: none;
+}
+.tour-shade {
+	inset: 0;
+	background: var(--shade);
+}
+.tour-spot {
+	border-radius: var(--radius-card);
+	outline: 2px solid var(--color-accent-2);
+	box-shadow: 0 0 0 200vmax var(--shade);
+}
+.tour-card {
+	position: absolute;
+	width: min(24rem, calc(100vw - 2rem));
+	max-height: calc(100vh - 2rem);
+	overflow-y: auto;
+	padding: var(--space-md);
+	border-color: var(--color-rule-2);
+	background: var(--color-key-face);
+}
+.tour-card h2:focus {
+	outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.caret::after {
 		animation: none;

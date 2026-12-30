@@ -50,7 +50,7 @@ export function EssaysPage() {
 				description="One entry per application. If an application asks several questions, add them all to one entry and work on them in the same chat."
 				actions={
 					!creating && (
-						<Button variant="primary" onClick={() => setCreating(true)}>
+						<Button variant="primary" data-tour="essays" onClick={() => setCreating(true)}>
 							New application
 						</Button>
 					)
@@ -58,7 +58,7 @@ export function EssaysPage() {
 			/>
 			{error && <Notice className="mb-4">{error}</Notice>}
 			{creating && (
-				<div className="mb-8 panel p-4">
+				<div data-tour="essays" className="mb-8 panel p-4">
 					<h2 className="mb-3 text-md font-semibold">New application</h2>
 					<BriefForm
 						submitLabel="Create application"
