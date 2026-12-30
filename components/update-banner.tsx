@@ -44,11 +44,16 @@ export function UpdateBanner() {
 					{info.current ? <span className="text-muted"> You have {info.current}.</span> : null}
 				</p>
 				<span className="flex items-center gap-3">
-					<a href={info.downloadUrl ?? info.releaseUrl ?? "#"} className="font-medium text-accent-deep underline">
+					{/* The installer link stays in this window, where the desktop app catches the download. Pages open outside it. */}
+					<a
+						href={info.downloadUrl ?? info.releaseUrl ?? "#"}
+						{...(info.downloadUrl ? {} : { target: "_blank", rel: "noreferrer" })}
+						className="font-medium text-accent-deep underline"
+					>
 						{info.downloadUrl ? "Download the update" : "See the release"}
 					</a>
 					{info.downloadUrl && info.releaseUrl ? (
-						<a href={info.releaseUrl} className="text-muted underline">
+						<a href={info.releaseUrl} target="_blank" rel="noreferrer" className="text-muted underline">
 							What changed
 						</a>
 					) : null}

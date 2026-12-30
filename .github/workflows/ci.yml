@@ -1,0 +1,71 @@
+# Tests, a production build and a type check for every push and pull request.
+# The release workflows call this one before they publish anything.
+
+name: CI
+
+on:
+  push:
+    # Branches only: a version tag runs this through the release workflows.
+    branches:
+      - "**"
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test
+
+      - run: npm run build
+
+      # After the build, which generates next-env.d.ts and the route types.
+      - run: npm run typecheck
+
+  # Builds the dictation engine and the packaged app, and starts it, so a
+  # packaging problem shows before a release is tagged. Tags skip this: the
+  # release workflow builds the installers itself.
+  desktop:
+    if: github.ref_type != 'tag'
+    name: Desktop app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: node scripts/build-whisper.mjs
+
+      - run: npm run pack
+
+      - run: node scripts/smoke-desktop.mjs

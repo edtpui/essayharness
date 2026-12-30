@@ -18,6 +18,8 @@ export interface Reply {
 	json?: unknown;
 	/** Server-sent events: `event` is optional (OpenAI omits it); a string `data` is written raw. */
 	sse?: { event?: string; data: unknown }[];
+	/** After the events: end the reply (default), keep it open, or cut the connection. */
+	then?: "end" | "hang" | "drop";
 }
 
 export type Responder = (req: Captured) => Reply;
@@ -51,7 +53,9 @@ export async function startFakeLlm(initial: Responder): Promise<FakeServer> {
 				if (ev.event) res.write(`event: ${ev.event}\n`);
 				res.write(`data: ${typeof ev.data === "string" ? ev.data : JSON.stringify(ev.data)}\n\n`);
 			}
-			res.end();
+			if (reply.then === "hang") return;
+			if (reply.then === "drop") setTimeout(() => res.destroy(), 20);
+			else res.end();
 			return;
 		}
 		res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
@@ -65,7 +69,11 @@ export async function startFakeLlm(initial: Responder): Promise<FakeServer> {
 		respond(fn) {
 			responder = fn;
 		},
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		close: () =>
+			new Promise<void>((resolve) => {
+				server.close(() => resolve());
+				server.closeAllConnections();
+			}),
 	};
 }
 

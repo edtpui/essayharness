@@ -16,10 +16,17 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Nothing is published unless the tests pass.
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: test
+    permissions:
+      contents: write
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -38,18 +45,19 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - run: npm ci
 
       # Builds the local dictation engine (whisper.cpp, static CPU-only
       # binaries for this runner's OS) into whisper-bin/, which
-      # electron-builder ships as resources/whisper.
+      # electron-builder ships as resources/whisper. The script starts the
+      # engine it built and fails if it needs a DLL Windows does not include.
       - run: node scripts/build-whisper.mjs
 
       # Builds the Next.js standalone server (SE_STANDALONE=1), stages it
-    # into dist-app/, and runs electron-builder for the current OS:
+      # into dist-app/, and runs electron-builder for the current OS:
       # NSIS .exe on Windows, .dmg (x64 and arm64) on macOS.
       - run: npm run dist
 

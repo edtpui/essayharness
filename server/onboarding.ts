@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hasRecords, nowIso, readSingleton, updateSingleton } from "./store";
+import { hasRecords, nowIso, readJsonFile, singletonPath, updateSingleton } from "./store";
 
 /* Whether this install has seen the first-time tour. Kept in the data folder,
  * not the browser, so it is offered once per bank and not once per browser. */
@@ -19,7 +19,8 @@ const fallback = () => OnboardingSchema.parse({});
  *  been saved yet, so people who already use the app are not interrupted. */
 export async function shouldOfferTour(): Promise<boolean> {
 	try {
-		if ((await readSingleton("onboarding", OnboardingSchema, fallback)).tour) return false;
+		// Read directly: a damaged file means the tour was seen, so it must not be reset to "never seen".
+		if ((await readJsonFile(singletonPath("onboarding"), OnboardingSchema))?.tour) return false;
 		const used = await Promise.all([hasRecords("entries"), hasRecords("experiences"), hasRecords("essays")]);
 		return !used.some(Boolean);
 	} catch (err) {

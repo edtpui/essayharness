@@ -1,20 +1,21 @@
 import { InterviewQuestionSchema, type Interview } from "@/lib/types";
 import { similarity } from "@/lib/text";
-import { experiences, getInterview, getProfile, updateInterview } from "./db";
+import { experiences, getInterview, getProfile, getSettings, updateInterview } from "./db";
 import { HttpError } from "./errors";
 import { generateObject, resolveModel } from "./llm";
 import { InterviewResultSchema, interviewPrompt, interviewSystem } from "./prompts";
-import { renderBank, renderProfile } from "./context";
+import { budgetsFor, renderBank, renderProfile } from "./context";
 import { newId, nowIso, withLock } from "./store";
 
 /** Asks the model which life themes the bank is missing and stores its questions. */
 export async function generateInterview(count = 6): Promise<Interview> {
 	return withLock("interview-run", async () => {
-		const [profile, bank, current, ref] = await Promise.all([getProfile(), experiences.list(), getInterview(), resolveModel("main")]);
+		const [profile, bank, current, ref, settings] = await Promise.all([getProfile(), experiences.list(), getInterview(), resolveModel("main"), getSettings()]);
+		const budgets = budgetsFor(ref.provider === "custom" ? settings.contextTokens : null);
 		const asked = current.questions.map((q) => `- (${q.status}) ${q.question}`).join("\n");
 		const context = [
 			renderProfile(profile),
-			renderBank(bank, 60_000).text,
+			renderBank(bank, Math.min(60_000, budgets.bank)).text,
 			`<already_asked>\n${asked || "(none)"}\n</already_asked>`,
 		].join("\n\n");
 		const { object, model } = await generateObject(

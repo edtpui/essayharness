@@ -1,3 +1,4 @@
+import path from "node:path";
 import { z } from "zod";
 import {
 	EntrySchema,
@@ -14,7 +15,7 @@ import {
 	type Settings,
 } from "@/lib/types";
 import { CREDENTIAL_IDS, credentialEnvVar } from "@/lib/providers";
-import { collection, nowIso, readSingleton, updateSingleton, type Collection } from "./store";
+import { CorruptRecordError, collection, hasSingleton, nowIso, readJsonFile, readSingleton, setAsideFiles, singletonPath, updateSingleton, type Collection, type SingletonName } from "./store";
 import { normalizeEssay } from "./parts";
 
 export const entries = collection("entries", EntrySchema);
@@ -31,21 +32,56 @@ export const essays: Collection<Essay> = {
 		return essay ? normalizeEssay(essay) : null;
 	},
 	require: async (id, label) => normalizeEssay(await essaysBase.require(id, label)),
+	exists: (id) => essaysBase.exists(id),
 	list: async () => (await essaysBase.list()).map(normalizeEssay),
+	listAll: async () => {
+		const { items, unreadable } = await essaysBase.listAll();
+		return { items: items.map(normalizeEssay), unreadable };
+	},
 	put: (item) => essaysBase.put(normalizeEssay(item)),
 	update: async (id, label, fn) =>
 		normalizeEssay(await essaysBase.update(id, label, async (current) => fn(normalizeEssay(current)))),
-	remove: (id) => essaysBase.remove(id),
+	// Deleting an essay cuts its notes loose; the trash remembers which they were.
+	remove: async (id) => {
+		const linked = (await entries.list()).filter((e) => e.essayId === id).map((e) => ({ id: e.id, questionId: e.questionId }));
+		await essaysBase.remove(id, { entries: linked });
+	},
 };
+
+/** Every id in a collection. A damaged file is still there for repair, so it counts. */
+export async function storedIds<T extends { id: string }>(from: Collection<T>): Promise<Set<string>> {
+	const { items, unreadable } = await from.listAll();
+	return new Set([...items.map((item) => item.id), ...unreadable.map((file) => path.basename(file, ".json"))]);
+}
 
 const defaultSettings = (): Settings => SettingsSchema.parse({});
 
+/** Splits stored settings into the fields this version accepts and the names of
+ *  the rest, such as a provider that only a newer version knows. */
+export function salvageSettings(raw: Record<string, unknown>): { settings: Settings; rejected: string[] } {
+	const kept: Record<string, unknown> = {};
+	const rejected: string[] = [];
+	for (const [name, field] of Object.entries(SettingsSchema.shape)) {
+		const parsed = field.safeParse(raw[name]);
+		if (parsed.success) kept[name] = parsed.data;
+		else rejected.push(name);
+	}
+	return { settings: SettingsSchema.parse(kept), rejected };
+}
+
+const RawSettingsSchema = z.record(z.string(), z.unknown());
+const StoredSettingsSchema = RawSettingsSchema.transform((raw) => salvageSettings(raw).settings);
+
 export function getSettings(): Promise<Settings> {
-	return readSingleton("settings", SettingsSchema, defaultSettings);
+	return readSingleton("settings", StoredSettingsSchema, defaultSettings);
+}
+
+export function hasSavedSettings(): Promise<boolean> {
+	return hasSingleton("settings");
 }
 
 export function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-	return updateSingleton("settings", SettingsSchema, defaultSettings, (current) => SettingsSchema.parse({ ...current, ...patch }));
+	return updateSingleton("settings", StoredSettingsSchema, defaultSettings, (current) => SettingsSchema.parse({ ...current, ...patch }));
 }
 
 const defaultProfile = (): Profile => ProfileSchema.parse({});
@@ -115,4 +151,41 @@ export async function credentialStatuses(): Promise<Record<CredentialName, Crede
 				: { source: "none", hint: "" };
 	}
 	return out;
+}
+
+const SETTING_LABELS: Partial<Record<string, string>> = {
+	mainModel: "main model",
+	extractionModel: "sorting model",
+	customBaseUrl: "custom endpoint address",
+	customName: "custom endpoint name",
+	contextTokens: "context size",
+	dictationLanguage: "dictation language",
+	dictationEngine: "dictation engine",
+	maxQuestions: "question limit",
+};
+
+const SET_ASIDE_NOTICE: Record<SingletonName, string> = {
+	settings: "Your settings file could not be read, so default settings are in use.",
+	credentials: "Your saved API keys could not be read, so please enter them again. The kept file still contains them.",
+	profile: "Your \"About you\" details could not be read, so they are blank.",
+	interview: "Your interview questions could not be read, so the list was started again.",
+	onboarding: "",
+};
+
+/** What the person should know about stored files that could not be read. */
+export async function storageNotices(): Promise<string[]> {
+	const notices: string[] = [];
+	for (const { name, file } of await setAsideFiles()) {
+		if (SET_ASIDE_NOTICE[name]) notices.push(`${SET_ASIDE_NOTICE[name]} The old file was kept as ${file}. Move or delete it to stop seeing this message.`);
+	}
+	try {
+		const raw = await readJsonFile(singletonPath("settings"), RawSettingsSchema);
+		for (const name of raw ? salvageSettings(raw).rejected : []) {
+			notices.push(`The saved ${SETTING_LABELS[name] ?? name} setting is not valid in this version, so its default is in use. Save your settings to replace it.`);
+		}
+	} catch (err) {
+		// Set aside by the next read, which then has its own notice.
+		if (!(err instanceof CorruptRecordError)) throw err;
+	}
+	return notices;
 }

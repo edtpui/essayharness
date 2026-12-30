@@ -1,6 +1,5 @@
 import { EssayBriefInputSchema } from "@/lib/types";
-import { essays } from "@/server/db";
-import { deleteEssay, updateBrief } from "@/server/essays";
+import { deleteEssay, openEssay, updateBrief } from "@/server/essays";
 import { handler, idFrom, json, readBody, type IdContext } from "@/server/http";
 import { activeRun } from "@/server/runs";
 import { usageSummary } from "@/server/usage";
@@ -9,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export const GET = handler(async (_req: Request, ctx: IdContext) => {
 	const id = await idFrom(ctx);
-	const [essay, usage] = await Promise.all([essays.require(id, "Essay"), usageSummary()]);
+	const [essay, usage] = await Promise.all([openEssay(id), usageSummary()]);
 	return json({ essay, run: activeRun(id), costUsd: usage.byEssay[id] ?? 0 });
 });
 

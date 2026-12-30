@@ -4,7 +4,7 @@ import type { BetaMessage, BetaTextBlockParam } from "@anthropic-ai/sdk/resource
 import { getCredential } from "../db";
 import { LlmError } from "../errors";
 import { recordUsage } from "../usage";
-import type { LlmRequest, ObjectResult, StructuredSpec, TextResult } from "./shared";
+import { parseAgainst, type LlmRequest, type ObjectResult, type StructuredSpec, type TextResult } from "./shared";
 
 /** Server-side refusal fallback. "default" lets the API pick the fallback per
  *  refusal category; on models without fallbacks it runs the requested model alone. */
@@ -17,6 +17,11 @@ async function client(): Promise<Anthropic> {
 	const apiKey = await getCredential("anthropic");
 	if (!apiKey) throw new LlmError("Add your Anthropic API key in Settings (or set ANTHROPIC_API_KEY).", "config");
 	return new Anthropic({ apiKey, maxRetries: 2 });
+}
+
+/** Throws the same configuration error a call would, without making one. */
+export async function anthropicReady(): Promise<void> {
+	await client();
 }
 
 /** Request body shared by text and structured calls. Exported for tests. */
@@ -122,16 +127,18 @@ export async function anthropicObject<T>(model: string, req: LlmRequest, spec: S
 	const c = await client();
 	const { effort, ...body } = buildRequest(model, req);
 	try {
-		const message = await c.beta.messages.parse(
-			{ ...body, output_config: { ...(effort ? { effort } : {}), format: betaZodOutputFormat(spec.schema) } },
+		// create() rather than parse(): parse() throws on a cut-off or refused
+		// reply before its usage and real cause can be read.
+		const { type, schema } = betaZodOutputFormat(spec.schema);
+		const message = await c.beta.messages.create(
+			{ ...body, output_config: { ...(effort ? { effort } : {}), format: { type, schema } } },
 			{ signal: req.signal },
 		);
 		await record(message, req);
 		assertComplete(message);
-		if (message.parsed_output == null) {
-			throw new LlmError("Claude's reply did not match the expected structure. Try again.", "invalid_output");
-		}
-		return { object: message.parsed_output as T, model: message.model };
+		const parsed = parseAgainst(spec.schema, textOf(message));
+		if (!parsed.ok) throw new LlmError("Claude's reply did not match the expected structure. Try again.", "invalid_output");
+		return { object: parsed.value, model: message.model };
 	} catch (err) {
 		throw translateAnthropicError(err);
 	}

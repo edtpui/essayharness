@@ -90,7 +90,7 @@ test("imported notes are cut loose from the other install's essays and interview
 });
 
 test("a note caught mid-sort goes back to pending; a finished one is untouched", () => {
-	const running = entry({ extraction: { status: "running", error: "", experienceIds: [], at: "", model: "" } });
+	const running = entry({ extraction: { status: "running", error: "", warning: "", experienceIds: [], at: "", model: "" } });
 	const plan = planBankImport(bundle({ entries: [running] }), empty);
 	const added = plan.entriesToAdd[0];
 	assert.ok(added);

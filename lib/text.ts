@@ -90,6 +90,7 @@ export function deepgramListenUrl(language: string, sampleRate = 16000): string 
 	);
 }
 
+/** The languages offered for Deepgram dictation. */
 export const DICTATION_LANGUAGES: readonly { code: string; label: string }[] = [
 	{ code: "en", label: "English" },
 	{ code: "en-US", label: "English (US)" },
@@ -120,3 +121,42 @@ export const DICTATION_LANGUAGES: readonly { code: string; label: string }[] = [
 	{ code: "ur", label: "Urdu" },
 	{ code: "vi", label: "Vietnamese" },
 ];
+
+/** The languages offered for local Whisper dictation. Whisper knows languages,
+ *  not regions, so there is one entry each. Every code is also a Deepgram code,
+ *  so a saved choice still works after switching engines. */
+export const WHISPER_LANGUAGES: readonly { code: string; label: string }[] = [
+	{ code: "en", label: "English" },
+	{ code: "multi", label: "Detect the language" },
+	{ code: "ar", label: "Arabic" },
+	{ code: "zh-CN", label: "Chinese (Mandarin)" },
+	{ code: "fr", label: "French" },
+	{ code: "de", label: "German" },
+	{ code: "hi", label: "Hindi" },
+	{ code: "it", label: "Italian" },
+	{ code: "ja", label: "Japanese" },
+	{ code: "ko", label: "Korean" },
+	{ code: "fa", label: "Persian" },
+	{ code: "pt", label: "Portuguese" },
+	{ code: "pa", label: "Punjabi" },
+	{ code: "ru", label: "Russian" },
+	{ code: "es", label: "Spanish" },
+	{ code: "tl", label: "Tagalog" },
+	{ code: "ta", label: "Tamil" },
+	{ code: "uk", label: "Ukrainian" },
+	{ code: "ur", label: "Urdu" },
+	{ code: "vi", label: "Vietnamese" },
+];
+
+/** What Whisper is sent for a saved dictation language: "en-US" is "en", and
+ *  "multi" (or anything that is not a language code) is "auto". */
+export function whisperLanguage(code: string): string {
+	const base = code.trim().toLowerCase().split(/[-_]/)[0] ?? "";
+	return /^[a-z]{2,3}$/.test(base) ? base : "auto";
+}
+
+/** The WHISPER_LANGUAGES entry to show as selected for a saved language. */
+export function whisperLanguageChoice(code: string): string {
+	const wanted = whisperLanguage(code);
+	return WHISPER_LANGUAGES.find((l) => whisperLanguage(l.code) === wanted)?.code ?? "multi";
+}

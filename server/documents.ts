@@ -78,6 +78,45 @@ export function zipEntry(zip: Buffer, wanted: string): Buffer | null {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
+/** Parts of a document that Word does not show as text: tracked deletions, the
+ *  old place of moved text, and the second copy of a text box for old readers. */
+const HIDDEN = new Set(["del", "moveFrom", "Fallback"]);
+
+/** The text a reader sees in Word. Only text elements count, so field codes
+ *  (HYPERLINK …) and drawing measurements stay out. */
+function visibleText(xml: string): string {
+	let out = "";
+	let inText = false;
+	let hidden = "";
+	let depth = 0;
+	for (const [, close, tag, attributes = "", chars] of xml.matchAll(/<[?!][^>]*>|<(\/?)(?:[\w.-]+:)?([\w.-]+)([^>]*)>|([^<]+)/g)) {
+		if (chars !== undefined) {
+			if (inText && !hidden) out += chars;
+			continue;
+		}
+		if (!tag) continue;
+		const selfClosing = attributes.endsWith("/");
+		if (hidden ? tag === hidden : HIDDEN.has(tag)) {
+			// Self-closing <w:del/> only marks a paragraph's end as deleted.
+			if (selfClosing) continue;
+			hidden = tag;
+			depth += close ? -1 : 1;
+			if (depth <= 0) [hidden, depth] = ["", 0];
+			continue;
+		}
+		if (hidden) continue;
+		if (tag === "t") inText = !close && !selfClosing;
+		else if (tag === "p" && close) out += "\n";
+		// A text box sits in the middle of the paragraph it is anchored to.
+		else if (tag === "txbxContent" && !close) out += "\n";
+		else if (tag === "br" || tag === "cr") out += "\n";
+		else if (tag === "noBreakHyphen") out += "-";
+		// With attributes it defines a tab stop rather than typing a tab.
+		else if (tag === "tab" && attributes.trim() === "/") out += "\t";
+	}
+	return out;
+}
+
 export function docxText(bytes: Buffer): string {
 	let xml: Buffer | null;
 	try {
@@ -86,12 +125,7 @@ export function docxText(bytes: Buffer): string {
 		xml = null;
 	}
 	if (!xml) throw new HttpError(422, "That .docx couldn't be read. Re-save it from Word or Google Docs, or export a PDF.");
-	return xml
-		.toString("utf8")
-		.replace(/<w:tab\/>/g, "\t")
-		.replace(/<w:br[^>]*\/>/g, "\n")
-		.replace(/<\/w:p>/g, "\n")
-		.replace(/<[^>]+>/g, "")
+	return visibleText(xml.toString("utf8"))
 		.replace(/&(amp|lt|gt|quot|apos);/g, (_, e: string) => ENTITIES[e] ?? "")
 		.replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
 		.replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));

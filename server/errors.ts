@@ -9,6 +9,19 @@ export class HttpError extends Error {
 	}
 }
 
+/** The record changed since the caller read it. Carries the current one so the
+ *  interface can offer a choice instead of overwriting newer work. */
+export class StaleError extends HttpError {
+	readonly kind = "stale";
+	constructor(
+		message: string,
+		public readonly current: unknown,
+	) {
+		super(409, message);
+		this.name = "StaleError";
+	}
+}
+
 export type LlmErrorKind =
 	| "config"
 	| "auth"

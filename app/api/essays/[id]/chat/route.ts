@@ -6,7 +6,8 @@ import { errorMessage } from "@/server/errors";
 import { errorResponse, idFrom, readBody, type IdContext } from "@/server/http";
 import { activeRun } from "@/server/runs";
 
-const ChatInput = z.object({ text: z.string().max(20000), partId: z.string().optional() });
+/** `retryMessageId` runs an earlier message again instead of sending `text`. */
+const ChatInput = z.object({ text: z.string().default(""), partId: z.string().optional(), retryMessageId: z.string().optional() });
 
 /** Streams one chat turn as newline-delimited JSON events. The turn belongs to
  *  the server: closing the page doesn't stop it; /stop does. */
@@ -14,9 +15,10 @@ export async function POST(req: Request, ctx: IdContext): Promise<Response> {
 	let id: string;
 	let text: string;
 	let partId: string | undefined;
+	let retryMessageId: string | undefined;
 	try {
 		id = await idFrom(ctx);
-		({ text, partId } = await readBody(req, ChatInput));
+		({ text, partId, retryMessageId } = await readBody(req, ChatInput));
 		await essays.require(id, "Essay");
 		if (activeRun(id)) return Response.json({ error: "Still working on the last message. Wait for it or stop it." }, { status: 409 });
 	} catch (err) {
@@ -35,7 +37,7 @@ export async function POST(req: Request, ctx: IdContext): Promise<Response> {
 					open = false;
 				}
 			};
-			chatTurn(id, text, partId, send)
+			chatTurn(id, text, partId, send, retryMessageId)
 				.catch((err) => send({ type: "error", message: errorMessage(err) }))
 				.finally(() => {
 					if (!open) return;

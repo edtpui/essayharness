@@ -1,4 +1,5 @@
 import { handler, idFrom, json, type IdContext } from "@/server/http";
-import { reviewEntry } from "@/server/uploads";
+import { entryView, queueReview } from "@/server/uploads";
 
-export const POST = handler(async (_req: Request, ctx: IdContext) => json({ entry: await reviewEntry(await idFrom(ctx)) }));
+/** Queues the review and answers at once, like sorting. */
+export const POST = handler(async (_req: Request, ctx: IdContext) => json({ entry: entryView(await queueReview(await idFrom(ctx))) }, 202));

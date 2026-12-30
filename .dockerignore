@@ -1,5 +1,10 @@
 node_modules
 .next
+out
+dist
+dist-app
+whisper-bin
+coverage
 .git
 data
 .env

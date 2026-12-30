@@ -20,11 +20,14 @@ export interface LlmRequest {
 export interface TextResult {
 	text: string;
 	model: string;
+	/** Set when the reply may be worse than it looks, e.g. the server cut the request short. */
+	warning?: string;
 }
 
 export interface ObjectResult<T> {
 	object: T;
 	model: string;
+	warning?: string;
 }
 
 export interface StructuredSpec<T> {
@@ -94,6 +97,17 @@ export function extractJsonObject(text: string): unknown {
 	const end = candidate.lastIndexOf("}");
 	if (start === -1 || end <= start) throw new Error("The reply contained no JSON object.");
 	return JSON.parse(candidate.slice(start, end + 1));
+}
+
+export function parseAgainst<T>(schema: ZodType<T>, content: string): { ok: true; value: T } | { ok: false; error: string } {
+	let raw: unknown;
+	try {
+		raw = extractJsonObject(content);
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+	const parsed = schema.safeParse(raw);
+	return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: zodIssues(parsed.error) };
 }
 
 const UNSUPPORTED_KEYWORDS = new Set([

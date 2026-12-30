@@ -4,7 +4,7 @@ Thanks for your interest. EssayHarness is a local-first app: it banks your life 
 
 ## Development setup
 
-Requires Node.js 20.9 or newer.
+Requires Node.js 22.12 or newer.
 
 ```bash
 npm install
@@ -19,6 +19,8 @@ The Docker path works too:
 docker compose up -d --build
 ```
 
+Neither includes the local dictation engine. To work on dictation, see "Local dictation in a source install" in the [README](README.md#local-dictation-in-a-source-install).
+
 ## Before opening a pull request
 
 ```bash
@@ -27,7 +29,7 @@ npm run typecheck
 npm run build
 ```
 
-All three should pass. If you change behaviour, add or update a test in `tests/`.
+All three should pass; CI runs them on Ubuntu and Windows for every pull request. If you change behaviour, add or update a test in `tests/`.
 
 ## Where things live
 
@@ -39,7 +41,7 @@ All three should pass. If you change behaviour, add or update a test in `tests/`
 | Plan, draft, revise, fact check | `server/essays.ts` |
 | File storage | `server/store.ts`, `server/db.ts` |
 | API guard (host / origin checks) | `proxy.ts`, `server/security.ts` |
-| Dictation | `components/dictation.tsx`, `public/worklets/pcm-capture.js` |
+| Dictation | `components/dictation.tsx`, `server/whisper.ts` (local engine), `server/deepgram.ts`, `public/worklets/pcm-capture.js` |
 | Pages | `components/pages/` |
 
 ## Ground rules

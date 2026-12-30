@@ -7,10 +7,25 @@ export class ApiError extends Error {
 		message: string,
 		public readonly status: number,
 		public readonly kind?: string,
+		/** The record as it is now, when a save was refused because it changed meanwhile. */
+		public readonly current?: unknown,
 	) {
 		super(message);
 		this.name = "ApiError";
 	}
+}
+
+interface ErrorBody {
+	error?: string;
+	kind?: string;
+	current?: unknown;
+}
+
+const UNREACHABLE = "Couldn't reach the app server. Is it still running?";
+const DROPPED = "The connection to the app was lost before the work finished. It may still be going on: anything it finishes will show up here.";
+
+function failure(status: number, body: ErrorBody | null): ApiError {
+	return new ApiError(body?.error ?? `Request failed (${status})`, status, body?.kind, body?.current);
 }
 
 interface ApiInit {
@@ -33,7 +48,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
 		});
 	} catch (err) {
 		if ((err as Error).name === "AbortError") throw err;
-		throw new ApiError("Couldn't reach the app server. Is it still running?", 0);
+		throw new ApiError(UNREACHABLE, 0);
 	}
 	const text = await res.text();
 	let data: unknown = null;
@@ -44,10 +59,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
 			data = null;
 		}
 	}
-	if (!res.ok) {
-		const body = (data ?? {}) as { error?: string; kind?: string };
-		throw new ApiError(body.error ?? `Request failed (${res.status})`, res.status, body.kind);
-	}
+	if (!res.ok) throw failure(res.status, data as ErrorBody | null);
 	return data as T;
 }
 
@@ -67,28 +79,38 @@ export async function streamNdjson<E>(path: string, body: unknown, onEvent: (eve
 			cache: "no-store",
 		});
 	} catch {
-		throw new ApiError("Couldn't reach the app server. Is it still running?", 0);
+		throw new ApiError(UNREACHABLE, 0);
 	}
 	if (!res.ok || !res.body) {
-		const data = (await res.json().catch(() => ({}))) as { error?: string };
-		throw new ApiError(data.error ?? `Request failed (${res.status})`, res.status);
+		throw failure(res.status, (await res.json().catch(() => null)) as ErrorBody | null);
 	}
 	const reader = res.body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
 	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		buffer += decoder.decode(value, { stream: true });
+		const { done, value } = await reader.read().catch(() => {
+			throw new ApiError(DROPPED, 0);
+		});
+		buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
 		let newline: number;
 		while ((newline = buffer.indexOf("\n")) !== -1) {
 			const line = buffer.slice(0, newline).trim();
 			buffer = buffer.slice(newline + 1);
-			if (line) onEvent(JSON.parse(line) as E);
+			if (line) onEvent(parseLine<E>(line));
 		}
+		if (done) break;
 	}
 	const rest = buffer.trim();
-	if (rest) onEvent(JSON.parse(rest) as E);
+	if (rest) onEvent(parseLine<E>(rest));
+}
+
+/** A line that isn't whole JSON was cut off with the connection. */
+function parseLine<E>(line: string): E {
+	try {
+		return JSON.parse(line) as E;
+	} catch {
+		throw new ApiError(DROPPED, 0);
+	}
 }
 
 export function messageOf(err: unknown): string {

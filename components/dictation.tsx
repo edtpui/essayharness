@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject, type TextareaHTMLAttributes } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type RefObject, type TextareaHTMLAttributes } from "react";
 import Link from "next/link";
+import { PhraseBuffer, PhraseQueue, downloadPercent, type Phrase } from "@/lib/dictation-audio";
 import { appendText, deepgramListenUrl } from "@/lib/text";
 import { useApp, useDictationSettings } from "./app-context";
 import { MicIcon, StopIcon } from "./icons";
@@ -19,7 +20,9 @@ import { TextArea, cx } from "./ui";
  *   key never reaches the page. Audio does go to Deepgram.
  *
  * In both, finalised phrases are delivered as they arrive, so a dropped
- * connection loses at most the phrase in progress. */
+ * connection loses at most the phrase in progress. Leaving the page stops the
+ * recording like the Stop button does: what was said is still transcribed and
+ * goes to the field's draft (lib/drafts.ts). */
 
 type Phase = "idle" | "connecting" | "recording" | "stopping";
 type Engine = "deepgram" | "whisper";
@@ -38,23 +41,54 @@ interface Run {
 	closed: boolean;
 	reconnects: number;
 	safety: ReturnType<typeof setTimeout> | null;
-	// Whisper phrase segmentation.
-	chunks: ArrayBuffer[];
-	chunkBytes: number;
-	sawVoice: boolean;
-	lastVoiceAt: number;
-	segTimer: ReturnType<typeof setInterval> | null;
-	chain: Promise<void>;
-	transcribing: number;
+	/** Hears the levels for both engines; cuts phrases for Whisper. */
+	buffer: PhraseBuffer;
+	timer: ReturnType<typeof setInterval> | null;
+	/** Phrases this field had received when the run began. */
+	phrasesBefore: number;
+	/** Settles when the run has let go of the microphone and the connection. */
+	done: Promise<void>;
+	resolveDone: () => void;
 }
 
 // One recording at a time across the whole page.
 let activeRun: { id: number; stop: () => void } | null = null;
 let runCounter = 0;
 
-const VOICE_RMS = 0.015;
-const PAUSE_MS = 900;
-const MAX_SEGMENT_MS = 20_000;
+/** Longer than the server's own limits for starting the engine and transcribing. */
+const TRANSCRIBE_TIMEOUT_MS = 5 * 60_000;
+
+const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected and its volume is up.";
+const NO_WORDS = "No words were recognised. Try again a little closer to the microphone.";
+const MIC_LOST = "The microphone was disconnected, so recording stopped. Everything you said before that is kept.";
+
+/** Sends one phrase to the local engine. */
+async function transcribe({ pcm, sampleRate }: Phrase): Promise<string> {
+	let res: Response;
+	try {
+		res = await fetch("/api/stt/transcribe", {
+			method: "POST",
+			headers: { "x-sample-rate": String(sampleRate) },
+			body: pcm,
+			signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+		});
+	} catch (err) {
+		throw new Error((err as Error).name === "TimeoutError" ? "Local dictation took too long to answer." : "Couldn't reach the app server. Is it still running?");
+	}
+	const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+	if (!res.ok) throw new Error(data.error ?? `Local dictation failed (${res.status}).`);
+	return data.text ?? "";
+}
+
+/* Queues with a key outlive their field, so audio that could not be
+ * transcribed is still there to retry when the person comes back to the page. */
+const queues = new Map<string, PhraseQueue>();
+
+function queueFor(key: string | undefined): PhraseQueue {
+	const queue = (key && queues.get(key)) || new PhraseQueue(transcribe);
+	if (key) queues.set(key, queue);
+	return queue;
+}
 
 async function fetchToken(): Promise<string> {
 	const res = await fetch("/api/stt/token", { cache: "no-store" });
@@ -83,22 +117,34 @@ async function openAudioGraph(stream: MediaStream): Promise<{ ctx: AudioContext;
 	}
 }
 
-export function useDictation({ language, engine, onFinal }: { language: string; engine: Engine; onFinal: (text: string) => void }) {
+export function useDictation({ language, engine, queueKey, onFinal, onFailure }: { language: string; engine: Engine; queueKey?: string; onFinal: (text: string) => void; onFailure?: () => void }) {
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [interim, setInterim] = useState("");
 	const [error, setError] = useState<string | null>(null);
+	const [hint, setHint] = useState<string | null>(null);
+	const [queue] = useState(() => queueFor(queueKey));
+	const [queued, setQueued] = useState(queue.state);
+	const phrases = useRef(0);
 	const levelRef = useRef(0);
 	const runRef = useRef<Run | null>(null);
 	const onFinalRef = useRef(onFinal);
 	useEffect(() => {
 		onFinalRef.current = onFinal;
 	}, [onFinal]);
+	const onFailureRef = useRef(onFailure);
+	useEffect(() => {
+		onFailureRef.current = onFailure;
+	}, [onFailure]);
+	const deliver = useCallback((text: string) => {
+		phrases.current++;
+		onFinalRef.current(text);
+	}, []);
 
 	const teardown = useCallback((run: Run) => {
 		if (run.closed) return;
 		run.closed = true;
 		if (run.safety) clearTimeout(run.safety);
-		if (run.segTimer) clearInterval(run.segTimer);
+		if (run.timer) clearInterval(run.timer);
 		for (const track of run.stream?.getTracks() ?? []) track.stop();
 		run.source?.disconnect();
 		if (run.node) {
@@ -120,57 +166,10 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			levelRef.current = 0;
 			setPhase("idle");
 			setInterim("");
+			setHint(null);
 		}
+		run.resolveDone();
 	}, []);
-
-	/* Whisper: send one buffered phrase to the local engine, in order. */
-	const postSegment = useCallback((run: Run, pcm: Uint8Array, sampleRate: number) => {
-		run.transcribing++;
-		setInterim("Transcribing…");
-		run.chain = run.chain.then(async () => {
-			try {
-				const res = await fetch("/api/stt/transcribe", {
-					method: "POST",
-					headers: { "x-sample-rate": String(sampleRate) },
-					body: pcm.buffer as ArrayBuffer,
-				});
-				const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
-				if (!res.ok) throw new Error(data.error ?? `Local dictation failed (${res.status})`);
-				if (data.text?.trim()) onFinalRef.current(data.text);
-			} catch (err) {
-				if (!run.closed) setError(err instanceof Error ? err.message : String(err));
-			} finally {
-				run.transcribing--;
-				if (run.transcribing <= 0 && !run.closed) setInterim("");
-			}
-		});
-		return run.chain;
-	}, []);
-
-	const flushSegment = useCallback(
-		(run: Run, force = false) => {
-			if (!run.chunks.length) return;
-			const sampleRate = run.ctx?.sampleRate ?? 16000;
-			const minBytes = sampleRate * 2 * 0.35;
-			if (!run.sawVoice) {
-				run.chunks = [];
-				run.chunkBytes = 0;
-				return;
-			}
-			if (!force && run.chunkBytes < minBytes) return;
-			const merged = new Uint8Array(run.chunkBytes);
-			let offset = 0;
-			for (const chunk of run.chunks) {
-				merged.set(new Uint8Array(chunk), offset);
-				offset += chunk.byteLength;
-			}
-			run.chunks = [];
-			run.chunkBytes = 0;
-			run.sawVoice = false;
-			void postSegment(run, merged, sampleRate);
-		},
-		[postSegment],
-	);
 
 	const finish = useCallback(
 		(run: Run) => {
@@ -181,14 +180,23 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			for (const track of run.stream?.getTracks() ?? []) track.stop();
 			run.source?.disconnect();
 			run.node?.disconnect();
-			if (run.segTimer) clearInterval(run.segTimer);
+			if (run.timer) clearInterval(run.timer);
+			setHint(null);
+			// Said once everything has come back, and only if that was nothing.
+			const report = () => {
+				if (run.node && !queue.state.error && phrases.current === run.phrasesBefore) setError((e) => e ?? (run.buffer.heard ? NO_WORDS : NOTHING_HEARD));
+			};
 			if (run.engine === "whisper") {
-				flushSegment(run, true);
-				// Give the last phrase time to come back before tearing down.
-				run.safety = setTimeout(() => teardown(run), 30_000);
-				void run.chain.then(() => teardown(run));
+				const rest = run.ctx ? run.buffer.last(run.ctx.sampleRate) : null;
+				if (rest) queue.add(rest);
+				teardown(run);
+				// Another recording may start while this one is still being transcribed.
+				void queue.idle().then(() => {
+					if (!runRef.current) report();
+				});
 				return;
 			}
+			void run.done.then(report);
 			const ws = run.ws;
 			if (ws && ws.readyState === WebSocket.OPEN) {
 				try {
@@ -204,8 +212,21 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			// Still connecting: onopen flushes the queued audio and sends CloseStream.
 			run.safety = setTimeout(() => teardown(run), 8000);
 		},
-		[flushSegment, teardown],
+		[queue, teardown],
 	);
+
+	// The queue reports to whichever field shows it now.
+	useEffect(() => {
+		queue.onText = deliver;
+		queue.onChange = (state) => {
+			setQueued(state);
+			if (!state.error) return;
+			// No point in talking to an engine that is not answering.
+			if (runRef.current?.engine === "whisper") finish(runRef.current);
+			onFailureRef.current?.();
+		};
+		setQueued(queue.state);
+	}, [queue, deliver, finish]);
 
 	const openSocket = useCallback(
 		(run: Run, token: string) => {
@@ -231,7 +252,7 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 				if (msg.type !== "Results") return;
 				const text = msg.channel?.alternatives?.[0]?.transcript ?? "";
 				if (msg.is_final) {
-					if (text.trim()) onFinalRef.current(text);
+					if (text.trim()) deliver(text);
 					setInterim("");
 				} else {
 					setInterim(text);
@@ -261,17 +282,21 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 				}
 			};
 		},
-		[teardown],
+		[deliver, teardown],
 	);
 
 	const start = useCallback(async () => {
 		if (runRef.current) return;
 		activeRun?.stop();
 		setError(null);
+		setHint(null);
+		queue.retry();
 		if (!navigator.mediaDevices?.getUserMedia) {
 			setError("Dictation needs a secure page: open the app at http://localhost or over HTTPS.");
 			return;
 		}
+		let resolveDone = () => {};
+		const done = new Promise<void>((resolve) => (resolveDone = resolve));
 		const run: Run = {
 			id: ++runCounter,
 			engine,
@@ -286,13 +311,11 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			closed: false,
 			reconnects: 0,
 			safety: null,
-			chunks: [],
-			chunkBytes: 0,
-			sawVoice: false,
-			lastVoiceAt: 0,
-			segTimer: null,
-			chain: Promise.resolve(),
-			transcribing: 0,
+			buffer: new PhraseBuffer(Date.now()),
+			timer: null,
+			phrasesBefore: phrases.current,
+			done,
+			resolveDone,
 		};
 		runRef.current = run;
 		activeRun = { id: run.id, stop: () => finish(run) };
@@ -309,6 +332,13 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 				return;
 			}
 			run.stream = stream;
+			for (const track of stream.getAudioTracks()) {
+				track.onended = () => {
+					if (run.closed || run.stopping) return;
+					finish(run);
+					setError(MIC_LOST);
+				};
+			}
 			const { ctx, source } = await openAudioGraph(stream);
 			run.ctx = ctx;
 			run.source = source;
@@ -317,18 +347,15 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			if (run.closed) return;
 			const node = new AudioWorkletNode(ctx, "pcm-capture");
 			run.node = node;
+			run.buffer = new PhraseBuffer(Date.now());
 			node.port.onmessage = (event: MessageEvent<{ type: string; rms?: number; buffer?: ArrayBuffer }>) => {
 				const msg = event.data;
 				if (msg.type === "level") {
 					levelRef.current = msg.rms ?? 0;
-					if (run.engine === "whisper" && (msg.rms ?? 0) >= VOICE_RMS) {
-						run.sawVoice = true;
-						run.lastVoiceAt = Date.now();
-					}
+					run.buffer.level(msg.rms ?? 0, Date.now());
 				} else if (msg.type === "audio" && msg.buffer && !run.stopping) {
 					if (run.engine === "whisper") {
-						run.chunks.push(msg.buffer);
-						run.chunkBytes += msg.buffer.byteLength;
+						run.buffer.push(msg.buffer);
 					} else {
 						const ws = run.ws;
 						if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg.buffer);
@@ -346,14 +373,16 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			teardown(run);
 			return;
 		}
+		run.timer = setInterval(() => {
+			if (run.closed || run.stopping) return;
+			const now = Date.now();
+			const muted = run.stream?.getAudioTracks().some((track) => track.muted);
+			setHint(muted ? "Your microphone is muted." : run.buffer.notHeard(now) ? "We can't hear you. Check your microphone." : null);
+			const phrase = run.engine === "whisper" && run.ctx ? run.buffer.next(now, run.ctx.sampleRate) : null;
+			if (phrase) queue.add(phrase);
+		}, 200);
 		if (engine === "whisper") {
 			setPhase("recording");
-			run.segTimer = setInterval(() => {
-				if (run.closed || run.stopping || !run.chunks.length) return;
-				const sampleRate = run.ctx?.sampleRate ?? 16000;
-				const bufferedMs = (run.chunkBytes / (sampleRate * 2)) * 1000;
-				if (bufferedMs >= MAX_SEGMENT_MS || (run.sawVoice && Date.now() - run.lastVoiceAt >= PAUSE_MS)) flushSegment(run);
-			}, 200);
 			return;
 		}
 		try {
@@ -363,7 +392,7 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 			setError((err as Error).message);
 			teardown(run);
 		}
-	}, [engine, finish, flushSegment, language, openSocket, teardown]);
+	}, [engine, finish, language, openSocket, queue, teardown]);
 
 	const stop = useCallback(() => {
 		if (runRef.current) finish(runRef.current);
@@ -374,14 +403,38 @@ export function useDictation({ language, engine, onFinal }: { language: string; 
 		else void start();
 	}, [start, stop]);
 
+	/** Stops recording and waits until everything said has arrived or failed. */
+	const finishAll = useCallback(async () => {
+		const run = runRef.current;
+		if (run) {
+			finish(run);
+			await run.done;
+		}
+		await queue.idle();
+	}, [finish, queue]);
+
+	// Leaving the page ends the recording but keeps what was said.
 	useEffect(
 		() => () => {
-			if (runRef.current) teardown(runRef.current);
+			if (runRef.current) finish(runRef.current);
 		},
-		[teardown],
+		[finish],
 	);
 
-	return { phase, interim, error, levelRef, start, stop, toggle, clearError: () => setError(null) };
+	return {
+		phase,
+		interim: interim || (queued.waiting && !queued.error ? "Transcribing…" : ""),
+		error,
+		hint,
+		failed: queued.error,
+		levelRef,
+		toggle,
+		finishAll,
+		retry: useCallback(() => queue.retry(), [queue]),
+		discardFailed: useCallback(() => queue.discard(), [queue]),
+		isActive: useCallback(() => runRef.current !== null || queue.busy, [queue]),
+		failedCount: useCallback(() => (queue.state.error ? queue.state.waiting : 0), [queue]),
+	};
 }
 
 export function MicButton({
@@ -429,67 +482,32 @@ export function MicButton({
 	);
 }
 
-interface WhisperApiStatus {
-	available: boolean;
-	modelDownloaded: boolean;
-	download: { active: boolean; received: number; total: number; error: string } | null;
-}
-
 /** The one-time local dictation model download: start button, then progress.
- *  The server checks the file's integrity automatically. */
-export function WhisperModelDownload({ onDone }: { onDone?: () => void }) {
-	const [status, setStatus] = useState<WhisperApiStatus | null>(null);
-	const [busy, setBusy] = useState(false);
-	const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-
-	const poll = useCallback(async () => {
-		try {
-			const res = await fetch("/api/stt/whisper", { cache: "no-store" });
-			const data = (await res.json()) as WhisperApiStatus;
-			setStatus(data);
-			if (data.modelDownloaded) {
-				if (timer.current) clearInterval(timer.current);
-				setBusy(false);
-				onDone?.();
-			} else if (!data.download?.active && data.download?.error) {
-				if (timer.current) clearInterval(timer.current);
-				setBusy(false);
-			}
-		} catch {
-			// A failed poll is not fatal; the next one may land.
-		}
-	}, [onDone]);
-
-	useEffect(
-		() => () => {
-			if (timer.current) clearInterval(timer.current);
-		},
-		[],
-	);
-
-	const begin = async () => {
-		setBusy(true);
-		try {
-			await fetch("/api/stt/whisper", { method: "POST" });
-		} catch {
-			// The poll below surfaces the state.
-		}
-		void poll();
-		if (timer.current) clearInterval(timer.current);
-		timer.current = setInterval(() => void poll(), 1000);
-	};
-
-	if (status?.modelDownloaded) return <span className="text-xs text-muted">Local dictation model is downloaded.</span>;
-	const dl = status?.download;
-	const progress = busy && dl?.total ? `Downloading the model… ${Math.round((dl.received / dl.total) * 100)}%` : busy ? "Downloading the model…" : null;
+ *  The app shell follows it (app-context.tsx), so every page shows the same
+ *  state. With `again` it replaces a model that is already there. */
+export function WhisperModelDownload({ again = false }: { again?: boolean }) {
+	const { modelDownload: dl, downloadModel } = useApp();
+	const percent = dl?.active ? downloadPercent(dl) : null;
+	const progress = dl?.active ? `Downloading the model…${percent === null ? "" : ` ${percent}%`}` : null;
+	const about = again ? "Use this if local dictation keeps failing. About 142 MB." : "About 142 MB, once. Your audio is then transcribed on this computer.";
 	return (
 		<span className="flex flex-wrap items-center gap-2">
-			<button type="button" className="key key--sm" onClick={() => void begin()} disabled={busy}>
-				Download the local model
+			<button type="button" className="key key--sm" onClick={() => void downloadModel(again)} disabled={dl?.active}>
+				{again ? "Download again" : "Download the local model"}
 			</button>
-			<span className="text-xs text-muted">{progress ?? dl?.error ?? "About 142 MB, once. Your audio is then transcribed on this computer."}</span>
+			<span className={cx("text-xs", !progress && dl?.error ? "text-error" : "text-muted")}>{progress ?? (dl?.error || about)}</span>
 		</span>
 	);
+}
+
+/** Lets a form act on dictation still in progress in its field. */
+export interface DictationControl {
+	/** Recording, or something said is still being transcribed. */
+	active: boolean;
+	/** Phrases that could not be transcribed and are waiting for a retry. */
+	failed: number;
+	/** Stops recording, waits for what is still being transcribed, and gives the field's full text. */
+	finish: () => Promise<string>;
 }
 
 type FieldProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> & {
@@ -497,12 +515,17 @@ type FieldProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "o
 	onChange: (value: string) => void;
 	/** Called once when dictated text is first added, so callers can record the note's source. */
 	onDictated?: () => void;
+	/** Takes each dictated phrase instead of onChange, for fields that add it to a stored draft themselves. */
+	onPhrase?: (phrase: string) => void;
+	/** Names this field, so audio that failed to transcribe is still here after visiting another page. */
+	queueKey?: string;
+	controlRef?: RefObject<DictationControl | null>;
 	micSize?: "sm" | "md";
 	footer?: ReactNode;
 };
 
 /** A textarea with a dictation button; finalised speech is appended to the text. */
-export function DictationField({ value, onChange, onDictated, micSize = "md", footer, className, disabled, ...rest }: FieldProps) {
+export function DictationField({ value, onChange, onDictated, onPhrase, queueKey, controlRef, micSize = "md", footer, className, disabled, ...rest }: FieldProps) {
 	const { language, engine, deepgramReady, whisperAvailable, whisperModelReady, known } = useDictationSettings();
 	const { refresh } = useApp();
 	const valueRef = useRef(value);
@@ -514,12 +537,31 @@ export function DictationField({ value, onChange, onDictated, micSize = "md", fo
 		(text: string) => {
 			const next = appendText(valueRef.current, text);
 			valueRef.current = next; // two phrases can land before the parent re-renders
-			onChange(next);
+			if (onPhrase) onPhrase(text);
+			else onChange(next);
 			onDictatedRef.current?.();
 		},
-		[onChange],
+		[onChange, onPhrase],
 	);
-	const dictation = useDictation({ language, engine, onFinal: handleFinal });
+	// A failure may mean the model file went bad; the fresh status then offers the download.
+	const dictation = useDictation({ language, engine, queueKey, onFinal: handleFinal, onFailure: refresh });
+	const { finishAll, isActive, failedCount } = dictation;
+	useImperativeHandle(
+		controlRef,
+		() => ({
+			get active() {
+				return isActive();
+			},
+			get failed() {
+				return failedCount();
+			},
+			finish: async () => {
+				await finishAll();
+				return valueRef.current;
+			},
+		}),
+		[finishAll, isActive, failedCount],
+	);
 
 	const ready = engine === "deepgram" ? deepgramReady : whisperModelReady;
 
@@ -546,11 +588,37 @@ export function DictationField({ value, onChange, onDictated, micSize = "md", fo
 						.
 					</span>
 				)}
-				{known && engine === "whisper" && whisperAvailable && !whisperModelReady && <WhisperModelDownload onDone={refresh} />}
+				{known && engine === "whisper" && whisperAvailable && !whisperModelReady && <WhisperModelDownload />}
 				{dictation.interim && <span className="min-w-0 flex-1 truncate text-sm text-muted italic">{dictation.interim}</span>}
 				{footer && <div className="ml-auto flex items-center gap-2">{footer}</div>}
 			</div>
-			{dictation.error && <p className="text-xs text-error">{dictation.error}</p>}
+			{dictation.hint && (
+				<p role="status" className="text-xs text-warn">
+					{dictation.hint}
+				</p>
+			)}
+			{dictation.error && (
+				<p role="alert" className="text-xs text-error">
+					{dictation.error}
+				</p>
+			)}
+			{dictation.failed && (
+				<div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-error">
+					<span>{dictation.failed} The rest of your recording is kept, not yet transcribed.</span>
+					<button type="button" className="underline" onClick={dictation.retry}>
+						Try again
+					</button>
+					<button
+						type="button"
+						className="underline"
+						onClick={() => {
+							if (window.confirm("Discard the part of your recording that was not transcribed? This can't be undone.")) dictation.discardFailed();
+						}}
+					>
+						Discard it
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }

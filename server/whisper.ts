@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { whisperLanguage } from "@/lib/text";
 import type { WhisperStatus } from "@/lib/types";
 import { HttpError } from "./errors";
 import { dataDir } from "./store";
@@ -22,11 +23,21 @@ import { dataDir } from "./store";
  * The model is not bundled. It downloads on demand into the data folder
  * (models/ggml-base.bin) and its SHA-256 is checked against the pinned
  * hash automatically, so a truncated or corrupted download is rejected
- * without the user ever seeing a checksum. */
+ * without the user ever seeing a checksum. A file that goes bad later is
+ * caught by its size, or by its hash when the engine fails to start. */
 
-const MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
-const MODEL_SHA256 = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
 const MODEL_FILE = "ggml-base.bin";
+
+/** Fixed facts about the engine and model. Only tests change them. */
+export const whisperConfig = {
+	modelUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+	modelSha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+	modelBytes: 147_951_465,
+	startTimeoutMs: 60_000,
+	inferenceTimeoutMs: 180_000,
+	/** Arguments placed before the engine's own. */
+	leadingArgs: [] as string[],
+};
 
 export function whisperBinaryName(platform = process.platform, arch = process.arch): string {
 	return `whisper-server-${platform}-${arch}${platform === "win32" ? ".exe" : ""}`;
@@ -38,7 +49,7 @@ export function whisperBinaryPath(): string | null {
 	const candidates: string[] = [];
 	if (process.env.SE_WHISPER_BIN?.trim()) candidates.push(process.env.SE_WHISPER_BIN.trim());
 	if (process.env.SE_WHISPER_DIR?.trim()) candidates.push(path.join(process.env.SE_WHISPER_DIR.trim(), file));
-	candidates.push(path.join(process.cwd(), "whisper-bin", file));
+	candidates.push(path.join(/*turbopackIgnore: true*/ process.cwd(), "whisper-bin", file));
 	for (const candidate of candidates) if (existsSync(candidate)) return candidate;
 	// Source installs: a whisper-server on PATH is good enough.
 	const plain = process.platform === "win32" ? "whisper-server.exe" : "whisper-server";
@@ -54,9 +65,27 @@ export function modelPath(): string {
 	return path.join(dataDir(), "models", MODEL_FILE);
 }
 
+/** True when the whole model is there. A truncated file counts as missing, so
+ *  the app offers the download again. */
 export function modelDownloaded(): boolean {
-	return existsSync(modelPath());
+	try {
+		return statSync(modelPath()).size === whisperConfig.modelBytes;
+	} catch {
+		return false;
+	}
 }
+
+async function modelIntact(): Promise<boolean> {
+	const hash = createHash("sha256");
+	try {
+		for await (const chunk of createReadStream(modelPath())) hash.update(chunk as Buffer);
+	} catch {
+		return false;
+	}
+	return hash.digest("hex") === whisperConfig.modelSha256;
+}
+
+const damagedPath = () => `${modelPath()}.damaged`;
 
 export function whisperStatus(): WhisperStatus & { download: DownloadState | null } {
 	return {
@@ -77,15 +106,17 @@ interface DownloadState {
 
 const downloadState: DownloadState = { active: false, received: 0, total: 0, error: "" };
 
-export async function startModelDownload(): Promise<void> {
-	if (downloadState.active || modelDownloaded()) return;
+/** Fetches the model. With `again` it replaces a model that is already there;
+ *  the old file stays in use until the new one has passed its check. */
+export async function startModelDownload(again = false): Promise<void> {
+	if (downloadState.active || (!again && modelDownloaded())) return;
 	downloadState.active = true;
 	downloadState.received = 0;
 	downloadState.total = 0;
 	downloadState.error = "";
 	try {
 		await mkdir(path.dirname(modelPath()), { recursive: true });
-		const res = await fetch(MODEL_URL, { redirect: "follow" });
+		const res = await fetch(whisperConfig.modelUrl, { redirect: "follow" });
 		if (!res.ok || !res.body) throw new Error(`Model download failed (${res.status})`);
 		downloadState.total = Number(res.headers.get("content-length") ?? 0);
 		const part = `${modelPath()}.part`;
@@ -102,11 +133,14 @@ export async function startModelDownload(): Promise<void> {
 			}
 		}
 		await pipeline(Readable.from(chunks()), createWriteStream(part));
-		if (hash.digest("hex") !== MODEL_SHA256) {
+		if (hash.digest("hex") !== whisperConfig.modelSha256) {
 			await rm(part, { force: true });
 			throw new Error("The downloaded model failed its integrity check and was discarded. Try again.");
 		}
 		await rename(part, modelPath());
+		await rm(damagedPath(), { force: true }).catch(() => {});
+		// A running engine still has the old model in memory.
+		if (child) stopEngine(child);
 	} catch (err) {
 		downloadState.error = err instanceof Error ? err.message : String(err);
 	} finally {
@@ -118,7 +152,7 @@ export async function startModelDownload(): Promise<void> {
 
 let child: ChildProcess | null = null;
 let childPort: number | null = null;
-let starting: Promise<number> | null = null;
+let starting: Promise<RunningEngine> | null = null;
 let exitHookInstalled = false;
 
 function freePort(): Promise<number> {
@@ -133,37 +167,85 @@ function freePort(): Promise<number> {
 	});
 }
 
-async function waitForServer(port: number, timeoutMs = 60_000): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
+/** Ends an engine process and forgets it, so the next request starts a fresh one. */
+function stopEngine(proc: ChildProcess): void {
+	if (child === proc) {
+		child = null;
+		childPort = null;
+	}
+	try {
+		proc.kill("SIGKILL"); // a hung process may ignore a polite request
+	} catch {
+		// already gone
+	}
+}
+
+/** Stops the engine if it is running. */
+export function stopWhisperServer(): void {
+	if (child) stopEngine(child);
+}
+
+/** True when the engine died on an instruction this processor does not have. */
+export function unsupportedProcessor(code: number | null, signal: NodeJS.Signals | null): boolean {
+	return signal === "SIGILL" || code === 0xc000001d;
+}
+
+async function waitForServer(proc: ChildProcess, port: number): Promise<void> {
+	const deadline = Date.now() + whisperConfig.startTimeoutMs;
 	for (;;) {
 		try {
 			const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) });
 			await res.arrayBuffer();
 			return;
 		} catch {
+			if (child !== proc) throw new HttpError(502, "The local dictation engine stopped while starting.");
 			if (Date.now() > deadline) throw new HttpError(502, "The local dictation engine did not start. Try again.");
-			if (!child) throw new HttpError(502, "The local dictation engine stopped while starting.");
 			await new Promise((r) => setTimeout(r, 250));
 		}
 	}
 }
 
-/** Starts whisper-server if needed and returns its loopback port. */
-export async function ensureWhisperServer(): Promise<number> {
-	if (child && childPort && !child.killed) return childPort;
+/** Sets a damaged model aside, so the app offers the download again. */
+async function setAsideDamagedModel(): Promise<boolean> {
+	if (!existsSync(modelPath()) || (await modelIntact())) return false;
+	await rm(damagedPath(), { force: true });
+	await rename(modelPath(), damagedPath());
+	return true;
+}
+
+interface RunningEngine {
+	proc: ChildProcess;
+	port: number;
+}
+
+/** Starts whisper-server if needed and returns it with its loopback port. */
+async function ensureWhisperServer(): Promise<RunningEngine> {
+	// First, because the process is recorded before it is ready to answer.
 	if (starting) return starting;
+	if (child && childPort && !child.killed) return { proc: child, port: childPort };
 	starting = (async () => {
 		const binary = whisperBinaryPath();
 		if (!binary) throw new HttpError(400, "Local dictation is not available in this install. It ships with the desktop app.");
 		if (!modelDownloaded()) throw new HttpError(400, "Download the local dictation model first (Settings, or the prompt beside the Dictate button).");
 		const port = await freePort();
-		const proc = spawn(binary, ["-m", modelPath(), "--host", "127.0.0.1", "--port", String(port)], {
+		const production = process.env.NODE_ENV === "production";
+		const proc = spawn(/*turbopackIgnore: true*/ binary, [...whisperConfig.leadingArgs, "-m", modelPath(), "--host", "127.0.0.1", "--port", String(port)], {
 			windowsHide: true,
-			stdio: process.env.NODE_ENV === "production" ? "ignore" : "inherit",
+			stdio: ["ignore", production ? "ignore" : "inherit", "pipe"],
 		});
 		child = proc;
 		childPort = port;
-		proc.once("exit", () => {
+		// Kept only until the engine is up: it explains a failed start in the log.
+		let ready = false;
+		let lastWords = "";
+		proc.stderr?.on("data", (chunk: Buffer) => {
+			if (!production) process.stderr.write(chunk);
+			if (!ready) lastWords = (lastWords + chunk.toString("utf8")).slice(-2000);
+		});
+		let badProcessor = false;
+		proc.once("exit", (code, signal) => {
+			badProcessor = unsupportedProcessor(code, signal);
+			if (!ready) console.error(`[whisper] the engine exited while starting (code ${code}, signal ${signal})`, lastWords);
 			if (child === proc) {
 				child = null;
 				childPort = null;
@@ -194,8 +276,21 @@ export async function ensureWhisperServer(): Promise<number> {
 				});
 			}
 		}
-		await waitForServer(port);
-		return port;
+		try {
+			await waitForServer(proc, port);
+		} catch (err) {
+			stopEngine(proc);
+			if (badProcessor) {
+				throw new HttpError(502, "Local dictation needs a processor with AVX2, which this computer does not have. You can switch to Deepgram in Settings.");
+			}
+			if (await setAsideDamagedModel()) {
+				throw new HttpError(502, "The local dictation model was damaged, so it was set aside. Download it again in Settings, then dictate.");
+			}
+			throw err;
+		}
+		ready = true;
+		lastWords = "";
+		return { proc, port };
 	})();
 	try {
 		return await starting;
@@ -233,20 +328,30 @@ export function joinSegments(text: string): string {
 
 /** Transcribes one segment of 16-bit mono PCM with the local engine. */
 export async function transcribePcm(pcm: Buffer, sampleRate: number, language: string): Promise<string> {
-	const port = await ensureWhisperServer();
+	const { proc, port } = await ensureWhisperServer();
 	const form = new FormData();
 	form.append("file", new Blob([new Uint8Array(pcmToWav(pcm, sampleRate))], { type: "audio/wav" }), "segment.wav");
 	form.append("response_format", "json");
-	if (language && language !== "auto") form.append("language", language);
+	// Always sent: without it the engine assumes English.
+	form.append("language", whisperLanguage(language));
 	let res: Response;
+	let body: string;
 	try {
-		res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: AbortSignal.timeout(180_000) });
+		res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: AbortSignal.timeout(whisperConfig.inferenceTimeoutMs) });
+		body = await res.text();
 	} catch {
-		throw new HttpError(502, "The local dictation engine did not answer. It may have stopped; try again.");
+		// Hung or gone. Either way this process will not recover by itself.
+		stopEngine(proc);
+		throw new HttpError(502, "The local dictation engine did not answer. It will restart when you try again.");
 	}
 	if (!res.ok) throw new HttpError(502, `The local dictation engine returned an error (${res.status}).`);
-	const data = (await res.json().catch(() => ({}))) as { text?: string };
-	return joinSegments(data.text ?? "");
+	let text: unknown;
+	try {
+		text = (JSON.parse(body) as { text?: unknown }).text;
+	} catch {
+		text = "";
+	}
+	return joinSegments(typeof text === "string" ? text : "");
 }
 
 /** Model size on disk, for status displays. */

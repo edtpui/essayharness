@@ -1,18 +1,35 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ApiError, api, messageOf, streamGeneration, streamNdjson } from "@/lib/api";
+import { editBriefKey } from "@/lib/brief";
+import { rememberDeleted } from "@/lib/deleted-essay";
+import { drafts } from "@/lib/drafts";
+import {
+	EMPTY_VIEW,
+	chatNotice,
+	firstAcceptance,
+	headerRun,
+	markExcerpts,
+	reduceView,
+	restoredEdits,
+	retryTarget,
+	shownVersion,
+	storedEdits,
+	streamFor,
+	withoutSent,
+	type DraftEdit,
+	type WorkKind,
+} from "@/lib/essay-view";
 import type { Audit, ChatEvent, ChatMessage, Essay, EssayPart, Experience, Question, Version } from "@/lib/types";
 import { countCharacters, countWords, formatDateTime, formatLimit, formatUsd, measure } from "@/lib/text";
 import { BriefForm } from "../brief-form";
-import { DictationField } from "../dictation";
+import { DictationField, type DictationControl } from "../dictation";
 import { ChevronIcon, CopyIcon } from "../icons";
 import { Badge, Button, Elapsed, EmptyState, Notice, Section, TextArea, cx } from "../ui";
 import { useLocalDraft } from "../use-local-draft";
-
-type Busy = null | "chat" | "plan" | "tighten" | "audit";
 
 const RUN_LABEL: Record<string, string> = {
 	chat: "Working on your message…",
@@ -23,23 +40,30 @@ const RUN_LABEL: Record<string, string> = {
 	audit: "Checking facts…",
 };
 
-function upsertMessage(essay: Essay, message: ChatMessage): Essay {
-	const exists = essay.messages.some((m) => m.id === message.id);
-	return { ...essay, messages: exists ? essay.messages.map((m) => (m.id === message.id ? message : m)) : [...essay.messages, message] };
+/** An error, with a way to Settings when that is where the fix is. */
+function ErrorText({ children }: { children: string }) {
+	return (
+		<>
+			{children}
+			{children.includes("Settings") && (
+				<>
+					{" "}
+					<Link href="/settings" className="underline">
+						Open Settings
+					</Link>
+				</>
+			)}
+		</>
+	);
 }
 
 export function EssayPage({ id }: { id: string }) {
 	const router = useRouter();
-	const [essay, setEssay] = useState<Essay | null>(null);
-	const [run, setRun] = useState<{ kind: string } | null>(null);
+	const [view, dispatch] = useReducer(reduceView, EMPTY_VIEW);
+	const { essay, run, work } = view;
 	const [cost, setCost] = useState(0);
 	const [titles, setTitles] = useState<Record<string, string>>({});
-	const [error, setError] = useState<string | null>(null);
 	const [missing, setMissing] = useState(false);
-	const [busy, setBusy] = useState<Busy>(null);
-	const [status, setStatus] = useState<string | null>(null);
-	const [stream, setStream] = useState<string | null>(null);
-	const [versionId, setVersionId] = useState<string | null>(null);
 	const [editingBrief, setEditingBrief] = useState(false);
 	const [activePartId, setActivePartId] = useState<string | null>(null);
 
@@ -49,14 +73,12 @@ export function EssayPage({ id }: { id: string }) {
 				api<{ essay: Essay; run: { kind: string } | null; costUsd: number }>(`/api/essays/${id}`),
 				api<{ experiences: Experience[] }>("/api/experiences"),
 			]);
-			setEssay(data.essay);
-			setRun(data.run);
+			dispatch({ type: "loaded", essay: data.essay, run: data.run });
 			setCost(data.costUsd);
 			setTitles(Object.fromEntries(exps.experiences.map((e) => [e.id, e.title])));
-			setError(null);
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 404) setMissing(true);
-			else setError(messageOf(err));
+			else dispatch({ type: "loadFailed", message: messageOf(err) });
 		}
 	}, [id]);
 
@@ -64,12 +86,32 @@ export function EssayPage({ id }: { id: string }) {
 		void load();
 	}, [load]);
 
+	// Unsaved changes to the brief survive leaving the page: its form opens with them.
+	useEffect(() => {
+		if (drafts.get(editBriefKey(id))) setEditingBrief(true);
+	}, [id]);
+
+	// Unsaved edits of a draft survive leaving the page. Stored ones are read
+	// once the essay is here, and only then is what's stored replaced.
+	const editsKey = `draft-edits-${id}`;
+	const restored = useRef(false);
+	useEffect(() => {
+		if (!essay) return;
+		if (restored.current) {
+			drafts.set(editsKey, storedEdits(view.edits));
+			return;
+		}
+		restored.current = true;
+		dispatch({ type: "restored", edits: restoredEdits(drafts.get(editsKey), essay) });
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [essay !== null, view.edits, editsKey]);
+
 	// A run started before a reload (or in another tab) keeps going on the server; follow it.
 	useEffect(() => {
-		if (!run || busy) return;
+		if (!run || work) return;
 		const timer = setInterval(() => void load(), 3000);
 		return () => clearInterval(timer);
-	}, [run, busy, load]);
+	}, [run, work, load]);
 
 	const parts: EssayPart[] = essay?.parts ?? [];
 	const part: EssayPart | null = parts.find((p) => p.id === activePartId) ?? parts[0] ?? null;
@@ -79,95 +121,82 @@ export function EssayPage({ id }: { id: string }) {
 		essay && part
 			? { ...essay, prompt: part.prompt, limit: part.limit, plan: part.plan, selectedAngle: part.selectedAngle, questions: part.questions, versions: part.versions, audit: part.audit }
 			: essay;
-	const versions = part?.versions ?? [];
-	const selected = versions.find((v) => v.id === versionId) ?? versions.at(-1) ?? null;
+	const selected = shownVersion(part, view.picked);
 
-	useEffect(() => {
-		setVersionId(null);
-	}, [part?.id]);
+	const actionFailed = (err: unknown) => dispatch({ type: "actionFailed", message: messageOf(err) });
 
-	const send = async (text: string, onAccepted: () => void): Promise<void> => {
-		setBusy("chat");
-		setError(null);
-		setStatus("Sending…");
-		setStream(null);
+	/** One chat turn: a new message, or an earlier one again. */
+	const chat = async (partId: string, body: { text: string; retryMessageId?: string }, onAccepted: (message: ChatMessage) => void): Promise<void> => {
+		dispatch({ type: "began", work: { kind: "chat", partId } });
+		const accepts = firstAcceptance();
 		try {
-			await streamNdjson<ChatEvent>(`/api/essays/${id}/chat`, { text, partId: part?.id }, (event) => {
-				switch (event.type) {
-					case "message":
-						if (event.message.role === "user") onAccepted();
-						setEssay((e) => (e ? upsertMessage(e, event.message) : e));
-						break;
-					case "status":
-						setStatus(event.text);
-						break;
-					case "delta":
-						setStream((s) => (s ?? "") + event.text);
-						break;
-					case "version":
-						setStream(null);
-						setVersionId(event.version.id);
-						break;
-					case "essay":
-						setEssay(event.essay);
-						break;
-					case "error":
-						if (event.message !== "Stopped.") setError(event.message);
-						break;
-				}
+			await streamNdjson<ChatEvent>(`/api/essays/${id}/chat`, { ...body, partId }, (event) => {
+				if (accepts(event) && event.type === "message") onAccepted(event.message);
+				dispatch({ type: "chat", event });
 			});
 		} catch (err) {
-			setError(messageOf(err));
+			dispatch({ type: "chatFailed", message: messageOf(err) });
 		} finally {
-			setBusy(null);
-			setStatus(null);
-			setStream(null);
+			dispatch({ type: "ended" });
 			await load();
 		}
 	};
 
-	const withBusy = async (kind: Exclude<Busy, null | "chat">, fn: () => Promise<void>) => {
-		setBusy(kind);
-		setError(null);
+	const send = (text: string, partId: string, onAccepted: () => void) => chat(partId, { text }, onAccepted);
+
+	const retry = (messageId: string) => {
+		const owner = essay?.messages.find((m) => m.id === messageId)?.partId;
+		const partId = parts.find((p) => p.id === owner)?.id ?? part?.id;
+		if (partId) void chat(partId, { text: "", retryMessageId: messageId }, (message) => dispatch({ type: "retried", message }));
+	};
+
+	const runOn = async (kind: Exclude<WorkKind, "chat">, fn: (partId: string) => Promise<void>) => {
+		if (!part) return;
+		dispatch({ type: "began", work: { kind, partId: part.id } });
 		try {
-			await fn();
+			await fn(part.id);
 		} catch (err) {
-			setError(messageOf(err));
+			actionFailed(err);
 		} finally {
-			setBusy(null);
+			dispatch({ type: "ended" });
+			await load();
 		}
 	};
 
 	const plan = () =>
-		withBusy("plan", async () => {
-			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/plan`, { method: "POST", body: { partId: part?.id } })).essay);
+		runOn("plan", async (partId) => {
+			dispatch({ type: "essay", essay: (await api<{ essay: Essay }>(`/api/essays/${id}/plan`, { method: "POST", body: { partId } })).essay });
 		});
 
 	const audit = () =>
-		withBusy("audit", async () => {
-			setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/audit`, { body: { versionId: selected?.id, partId: part?.id } })).essay);
+		runOn("audit", async (partId) => {
+			dispatch({ type: "essay", essay: (await api<{ essay: Essay }>(`/api/essays/${id}/audit`, { body: { versionId: selected?.id, partId } })).essay });
 		});
 
 	const tighten = () =>
-		withBusy("tighten", async () => {
-			setStream("");
-			const result: { version?: Version; error?: string } = {};
-			await streamGeneration(`/api/essays/${id}/generate`, { mode: "tighten", baseVersionId: selected?.id, partId: part?.id }, (event) => {
-				if (event.type === "delta") setStream((s) => (s ?? "") + event.text);
-				else if (event.type === "done") result.version = event.version;
-				else result.error = event.message;
+		runOn("tighten", async (partId) => {
+			await streamGeneration(`/api/essays/${id}/generate`, { mode: "tighten", baseVersionId: selected?.id, partId }, (event) => {
+				if (event.type === "delta") dispatch({ type: "delta", text: event.text });
+				else if (event.type === "done") dispatch({ type: "wrote", version: event.version });
+				else dispatch({ type: "actionFailed", message: event.message });
 			});
-			setStream(null);
-			await load();
-			if (result.version) setVersionId(result.version.id);
-			if (result.error && result.error !== "Stopped.") throw new Error(result.error);
 		});
 
 	const stop = async () => {
 		try {
 			await api(`/api/essays/${id}/stop`, { method: "POST" });
 		} catch (err) {
-			setError(messageOf(err));
+			actionFailed(err);
+		}
+	};
+
+	const saveEdit = async (partId: string, text: string) => {
+		dispatch({ type: "editSaving", partId });
+		try {
+			const { essay: next } = await api<{ essay: Essay }>(`/api/essays/${id}/versions`, { body: { text, partId } });
+			dispatch({ type: "editSaved", partId, text, essay: next });
+		} catch (err) {
+			dispatch({ type: "editFailed", partId, message: messageOf(err) });
 		}
 	};
 
@@ -178,9 +207,12 @@ export function EssayPage({ id }: { id: string }) {
 			</EmptyState>
 		);
 	}
-	if (!essay) return error ? <Notice>{error}</Notice> : <p className="text-sm text-muted">Loading…</p>;
+	if (!essay) return view.loadError ? <Notice>{view.loadError}</Notice> : <p className="text-sm text-muted">Loading…</p>;
 
-	const working = busy !== null || run !== null;
+	const working = work !== null || run !== null;
+	const stoppable = headerRun(view, part?.id);
+	const stoppableAt = parts.length > 1 ? parts.findIndex((p) => p.id === stoppable?.partId) : -1;
+	const kindHere = work && work.partId === part?.id ? work.kind : null;
 
 	return (
 		<>
@@ -196,9 +228,12 @@ export function EssayPage({ id }: { id: string }) {
 				</div>
 				<div className="flex items-center gap-3 text-xs text-muted">
 					{cost > 0 && <span title="Estimated from list prices">≈ {formatUsd(cost)} spent on this essay</span>}
-					{run && !busy && (
+					{stoppable && (
 						<span className="flex items-center gap-2">
-							<Badge tone="warn">{RUN_LABEL[run.kind] ?? "Working…"}</Badge>
+							<Badge tone="warn">
+								{stoppableAt !== -1 && `Question ${stoppableAt + 1}: `}
+								{RUN_LABEL[stoppable.kind] ?? "Working…"}
+							</Badge>
 							<Button size="sm" variant="ghost" onClick={stop}>
 								Stop
 							</Button>
@@ -207,70 +242,70 @@ export function EssayPage({ id }: { id: string }) {
 				</div>
 			</header>
 
-			{error && (
+			{view.loadError && <Notice className="mb-4">{view.loadError}</Notice>}
+			{view.actionError && (
 				<Notice className="mb-4">
-					{error}
-					{error.includes("Settings") && (
-						<>
-							{" "}
-							<Link href="/settings" className="underline">
-								Open Settings
-							</Link>
-						</>
-					)}
+					<ErrorText>{view.actionError}</ErrorText>
 				</Notice>
 			)}
 
-			{parts.length > 1 && part && <PartTabs parts={parts} activeId={part.id} onSelect={setActivePartId} />}
+			{parts.length > 1 && part && (
+				<PartTabs parts={parts} activeId={part.id} writingId={view.stream !== null ? (work?.partId ?? null) : null} editedIds={Object.keys(view.edits)} onSelect={setActivePartId} />
+			)}
 
 			<div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
 				<ChatPanel
 					essay={essay}
 					part={part}
 					partIndex={part ? parts.findIndex((p) => p.id === part.id) : 0}
-					busy={busy === "chat"}
-					disabled={working && busy !== "chat"}
-					status={status}
+					busy={work?.kind === "chat"}
+					disabled={working && work?.kind !== "chat"}
+					status={view.status}
+					error={chatNotice(view.chatError, essay.messages)}
 					onSend={send}
+					onRetry={retry}
 					onStop={stop}
 					onShowVersion={(vid) => {
 						const owner = parts.find((p) => p.versions.some((v) => v.id === vid));
-						if (owner) setActivePartId(owner.id);
-						setVersionId(vid);
+						if (!owner) return;
+						setActivePartId(owner.id);
+						dispatch({ type: "picked", partId: owner.id, versionId: vid });
 					}}
 				/>
 
 				<div className="min-w-0">
-					<DraftPanel
-						essay={partView!}
-						selected={selected}
-						stream={stream}
-						busy={busy}
-						status={status}
-						disabled={working}
-						onSelectVersion={setVersionId}
-						onTighten={tighten}
-						onStop={stop}
-						onAudit={audit}
-						onManualSave={async (text) => {
-							const { essay: next } = await api<{ essay: Essay }>(`/api/essays/${id}/versions`, { body: { text, partId: part?.id } });
-							setEssay(next);
-							const np = next.parts.find((p) => p.id === part?.id);
-							setVersionId(np?.versions.at(-1)?.id ?? null);
-						}}
-					/>
+					{part && (
+						<DraftPanel
+							key={part.id}
+							essay={partView!}
+							selected={selected}
+							edit={view.edits[part.id] ?? null}
+							stream={streamFor(view, part.id)}
+							busy={kindHere}
+							status={view.status}
+							disabled={working}
+							onSelectVersion={(versionId) => dispatch({ type: "picked", partId: part.id, versionId })}
+							onTighten={tighten}
+							onStop={stop}
+							onAudit={audit}
+							onEdit={(text) => dispatch({ type: "editChanged", partId: part.id, text })}
+							onCancelEdit={() => dispatch({ type: "editClosed", partId: part.id })}
+							onSaveEdit={(text) => void saveEdit(part.id, text)}
+						/>
+					)}
 
 					<PlanPanel
 						essay={partView!}
 						titles={titles}
-						busy={busy === "plan"}
+						busy={kindHere === "plan"}
 						disabled={working}
 						onPlan={plan}
+						onStop={stop}
 						onSelect={async (index) => {
 							try {
-								setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/angle`, { method: "PUT", body: { index, partId: part?.id } })).essay);
+								dispatch({ type: "essay", essay: (await api<{ essay: Essay }>(`/api/essays/${id}/angle`, { method: "PUT", body: { index, partId: part?.id } })).essay });
 							} catch (err) {
-								setError(messageOf(err));
+								actionFailed(err);
 							}
 						}}
 					/>
@@ -279,9 +314,9 @@ export function EssayPage({ id }: { id: string }) {
 						essay={partView!}
 						onStatus={async (q, next) => {
 							try {
-								setEssay((await api<{ essay: Essay }>(`/api/essays/${id}/questions/${q.id}`, { method: "PATCH", body: { status: next } })).essay);
+								dispatch({ type: "essay", essay: (await api<{ essay: Essay }>(`/api/essays/${id}/questions/${q.id}`, { method: "PATCH", body: { status: next } })).essay });
 							} catch (err) {
-								setError(messageOf(err));
+								actionFailed(err);
 							}
 						}}
 					/>
@@ -299,12 +334,19 @@ export function EssayPage({ id }: { id: string }) {
 						{editingBrief ? (
 							<div className="panel p-3">
 								<BriefForm
+									draftKey={editBriefKey(id)}
 									initial={essay}
 									submitLabel="Save brief"
 									onCancel={() => setEditingBrief(false)}
 									onSubmit={async (input) => {
-										setEssay((await api<{ essay: Essay }>(`/api/essays/${id}`, { method: "PATCH", body: input })).essay);
-										setEditingBrief(false);
+										try {
+											dispatch({ type: "essay", essay: (await api<{ essay: Essay }>(`/api/essays/${id}`, { method: "PATCH", body: input })).essay });
+											setEditingBrief(false);
+										} catch (err) {
+											// A removed question gained work elsewhere: fetch it, so saving again can ask about it.
+											if (err instanceof ApiError && err.status === 409) await load();
+											throw err;
+										}
 									}}
 								/>
 							</div>
@@ -319,12 +361,13 @@ export function EssayPage({ id }: { id: string }) {
 							variant="danger"
 							disabled={working}
 							onClick={async () => {
-								if (!window.confirm(`Delete "${essay.title}", its chat and all its drafts? What you told it stays in your experience bank.`)) return;
+								if (!window.confirm(`Delete "${essay.title}", its chat and all its drafts? What you told it stays in your experience bank. You can undo this on the next page.`)) return;
 								try {
 									await api(`/api/essays/${id}`, { method: "DELETE" });
+									rememberDeleted(essay);
 									router.push("/essays");
 								} catch (err) {
-									setError(messageOf(err));
+									actionFailed(err);
 								}
 							}}
 						>
@@ -339,13 +382,25 @@ export function EssayPage({ id }: { id: string }) {
 
 /* ---------- question tabs ---------- */
 
-function PartTabs({ parts, activeId, onSelect }: { parts: EssayPart[]; activeId: string; onSelect: (id: string) => void }) {
+function PartTabs({
+	parts,
+	activeId,
+	writingId,
+	editedIds,
+	onSelect,
+}: {
+	parts: EssayPart[];
+	activeId: string;
+	writingId: string | null;
+	editedIds: string[];
+	onSelect: (id: string) => void;
+}) {
 	return (
 		<div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Questions in this application">
 			{parts.map((p, i) => {
 				const latest = p.versions.at(-1);
-				const open = p.questions.filter((q) => q.status === "open").length;
-				const status = latest ? `${latest.words} words drafted` : p.plan ? "Planned" : "Not started";
+				const open = p.plan?.stale ? 0 : p.questions.filter((q) => q.status === "open").length;
+				const status = p.id === writingId ? "Writing…" : latest ? `${latest.words} words drafted` : p.plan ? (p.plan.stale ? "Plan out of date" : "Planned") : "Not started";
 				const active = p.id === activeId;
 				return (
 					<button
@@ -363,6 +418,7 @@ function PartTabs({ parts, activeId, onSelect }: { parts: EssayPart[]; activeId:
 						<span className="mt-0.5 block text-xs text-muted">
 							{status}
 							{open > 0 ? ` · ${open} open` : ""}
+							{editedIds.includes(p.id) ? " · unsaved edit" : ""}
 						</span>
 					</button>
 				);
@@ -386,7 +442,9 @@ function ChatPanel({
 	busy,
 	disabled,
 	status,
+	error,
 	onSend,
+	onRetry,
 	onStop,
 	onShowVersion,
 }: {
@@ -396,11 +454,26 @@ function ChatPanel({
 	busy: boolean;
 	disabled: boolean;
 	status: string | null;
-	onSend: (text: string, onAccepted: () => void) => Promise<void>;
+	error: string | null;
+	onSend: (text: string, partId: string, onAccepted: () => void) => Promise<void>;
+	onRetry: (messageId: string) => void;
 	onStop: () => void;
 	onShowVersion: (versionId: string) => void;
 }) {
-	const [text, setText] = useLocalDraft(`chat-${essay.id}`);
+	const [text, setStoredText] = useLocalDraft(`chat-${essay.id}`);
+	const textRef = useRef(text);
+	textRef.current = text;
+	const setText = useCallback(
+		(next: string) => {
+			textRef.current = next;
+			setStoredText(next);
+		},
+		[setStoredText],
+	);
+	const dictation = useRef<DictationControl | null>(null);
+	const [finishing, setFinishing] = useState(false);
+	const [hint, setHint] = useState<string | null>(null);
+	const warned = useRef(false);
 	const listRef = useRef<HTMLDivElement>(null);
 	const multi = essay.parts.length > 1;
 	const versionLabel = useMemo(() => {
@@ -417,12 +490,54 @@ function ChatPanel({
 	useEffect(() => {
 		const el = listRef.current;
 		if (el) el.scrollTop = el.scrollHeight;
-	}, [essay.messages.length, status, busy]);
+	}, [essay.messages.length, status, busy, error]);
 
-	const submit = () => {
-		const body = text.trim();
-		if (!body || busy || disabled) return;
-		void onSend(body, () => setText(""));
+	const blocked = busy || disabled;
+	const blockedRef = useRef(blocked);
+	blockedRef.current = blocked;
+
+	const submit = async () => {
+		if (blocked || finishing || !part) return;
+		setHint(null);
+		// The words still being transcribed belong to this message.
+		let body = textRef.current;
+		if (dictation.current?.active) {
+			setFinishing(true);
+			try {
+				body = await dictation.current.finish();
+			} catch (err) {
+				setHint(messageOf(err));
+				return;
+			} finally {
+				setFinishing(false);
+			}
+		}
+		body = body.trim();
+		// Something else may have started meanwhile; the text stays in the box.
+		if (blockedRef.current) return;
+		// Say once that some speech is missing; sending again goes ahead without it.
+		if (dictation.current?.failed && !warned.current) {
+			warned.current = true;
+			setHint("Part of your dictation couldn't be transcribed. Try it again, or press Send to go on without it.");
+			return;
+		}
+		warned.current = false;
+		if (!body) {
+			setHint("Type or dictate a message first.");
+			return;
+		}
+		void onSend(body, part.id, () => setText(withoutSent(textRef.current, body)));
+	};
+
+	const retryButton = (m: ChatMessage) => {
+		const target = blocked ? null : retryTarget(essay.messages, m);
+		return (
+			target && (
+				<Button size="sm" variant="ghost" onClick={() => onRetry(target)}>
+					Retry
+				</Button>
+			)
+		);
 	};
 
 	return (
@@ -447,8 +562,11 @@ function ChatPanel({
 								<Button
 									key={s.label}
 									size="sm"
-									disabled={busy || disabled}
-									onClick={() => (s.text.endsWith(": ") ? setText(s.text) : void onSend(s.text, () => undefined))}
+									disabled={blocked || finishing}
+									onClick={() => {
+										if (!s.text.endsWith(": ")) part && void onSend(s.text, part.id, () => undefined);
+										else if (!textRef.current.trim()) setText(s.text);
+									}}
 								>
 									{s.label}
 								</Button>
@@ -462,10 +580,17 @@ function ChatPanel({
 							<p className="max-w-[85%] rounded-lg bg-accent-wash px-3 py-2 text-sm whitespace-pre-wrap">{m.text}</p>
 							{(m.entryId || (multi && m.partId)) && (
 								<span className="mt-1 text-xs text-muted">
-									{multi && m.partId ? `${partLabel.get(m.partId) ?? ""}${m.entryId ? " · " : ""}` : ""}
-									{m.entryId ? "Saved to your bank" : ""}
+									{[multi && m.partId ? partLabel.get(m.partId) : "", m.entryId ? (m.noteDeleted ? "Deleted from your bank" : "Saved to your bank") : ""].filter(Boolean).join(" · ")}
 								</span>
 							)}
+							<div className="flex max-w-[85%] items-center gap-2">
+								{m.error && (
+									<span className="text-xs text-error">
+										<ErrorText>{m.error}</ErrorText>
+									</span>
+								)}
+								{retryButton(m)}
+							</div>
 						</div>
 					) : (
 						<div key={m.id} className="max-w-[95%] text-sm">
@@ -477,7 +602,12 @@ function ChatPanel({
 										Show {versionLabel.get(m.versionId)}
 									</button>
 								)}
-								{m.error && <span className="text-xs text-error">{m.error}</span>}
+								{m.error && (
+									<span className="text-xs text-error">
+										<ErrorText>{m.error}</ErrorText>
+									</span>
+								)}
+								{retryButton(m)}
 							</div>
 						</div>
 					),
@@ -489,7 +619,14 @@ function ChatPanel({
 				)}
 			</div>
 			<div className="border-t border-rule p-3">
+				{error && (
+					<Notice className="mb-2">
+						<ErrorText>{error}</ErrorText>
+					</Notice>
+				)}
 				<DictationField
+					controlRef={dictation}
+					queueKey={`chat-${essay.id}`}
 					value={text}
 					onChange={setText}
 					rows={3}
@@ -499,7 +636,7 @@ function ChatPanel({
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 							e.preventDefault();
-							submit();
+							void submit();
 						}
 					}}
 					footer={
@@ -508,12 +645,18 @@ function ChatPanel({
 								Stop
 							</Button>
 						) : (
-							<Button variant="primary" onClick={submit} disabled={!text.trim() || disabled}>
-								Send
+							// Not disabled while the box is empty: the first words may still be in the microphone.
+							<Button variant="primary" onClick={() => void submit()} busy={finishing} disabled={disabled}>
+								{finishing ? "Finishing…" : "Send"}
 							</Button>
 						)
 					}
 				/>
+				{hint && (
+					<p role="status" className="mt-2 text-xs text-muted">
+						{hint}
+					</p>
+				)}
 			</div>
 		</section>
 	);
@@ -589,6 +732,7 @@ function PlanPanel({
 	busy,
 	disabled,
 	onPlan,
+	onStop,
 	onSelect,
 }: {
 	essay: Essay;
@@ -596,6 +740,7 @@ function PlanPanel({
 	busy: boolean;
 	disabled: boolean;
 	onPlan: () => void;
+	onStop: () => void;
 	onSelect: (index: number) => void;
 }) {
 	const plan = essay.plan;
@@ -603,11 +748,18 @@ function PlanPanel({
 	return (
 		<Section
 			title="Plan"
-			description={plan ? `${plan.ready ? "Enough material to draft" : "Needs more from you"}. Planned ${formatDateTime(plan.createdAt)}.` : "Not planned yet. Ask in the chat, or plan here."}
+			description={plan ? `${plan.stale ? "Out of date" : plan.ready ? "Enough material to draft" : "Needs more from you"}. Planned ${formatDateTime(plan.createdAt)}.` : "Not planned yet. Ask in the chat, or plan here."}
 			actions={
-				<Button size="sm" onClick={onPlan} busy={busy} disabled={disabled && !busy}>
-					{plan ? "Re-plan" : "Plan"}
-				</Button>
+				<span className="flex items-center gap-2">
+					{busy && (
+						<Button size="sm" variant="ghost" onClick={onStop}>
+							Stop
+						</Button>
+					)}
+					<Button size="sm" onClick={onPlan} busy={busy} disabled={disabled && !busy}>
+						{plan ? "Re-plan" : "Plan"}
+					</Button>
+				</span>
 			}
 		>
 			{busy && (
@@ -615,9 +767,19 @@ function PlanPanel({
 					Reading your bank against the prompt… <Elapsed />
 				</p>
 			)}
+			{plan?.stale && (
+				<Notice tone="warn" className="mb-3">
+					The question changed since this plan was made, so drafts don&apos;t follow it. Re-plan to get angles and questions for the new wording.
+				</Notice>
+			)}
+			{plan?.warning && (
+				<Notice tone="warn" className="mb-3">
+					{plan.warning}
+				</Notice>
+			)}
 			{plan && (
 				<fieldset className="grid gap-2">
-					<legend className="mb-1 text-xs text-muted">The draft follows the selected angle.</legend>
+					<legend className="mb-1 text-xs text-muted">{plan.stale ? "Angles for the earlier wording." : "The draft follows the selected angle."}</legend>
 					{plan.angles.map((angle, index) => {
 						const active = index === essay.selectedAngle;
 						return (
@@ -626,7 +788,7 @@ function PlanPanel({
 								className={cx("block cursor-pointer rounded-md border px-3 py-2.5 text-sm", active ? "border-accent bg-accent-wash" : "border-rule bg-paper hover:bg-paper-2")}
 							>
 								<div className="flex items-start gap-2">
-									<input type="radio" name="angle" checked={active} onChange={() => onSelect(index)} disabled={disabled} className="mt-1" />
+									<input type="radio" name="angle" checked={active} onChange={() => onSelect(index)} disabled={disabled || plan.stale} className="mt-1" />
 									<div className="min-w-0">
 										<p className="font-medium">
 											{angle.title}
@@ -671,8 +833,9 @@ function QuestionList({ essay, onStatus }: { essay: Essay; onStatus: (q: Questio
 	const open = essay.questions.filter((q) => q.status === "open");
 	const answered = essay.questions.filter((q) => q.status === "answered").length;
 	const skipped = essay.questions.filter((q) => q.status === "skipped");
+	const advice = essay.plan?.stale ? "These were asked about the earlier wording of the question. Re-plan to replace the open ones." : "Answer them in the chat, in your own words.";
 	return (
-		<Section title="Questions" description={`${open.length} open, ${answered} answered${skipped.length ? `, ${skipped.length} skipped` : ""}. Answer them in the chat, in your own words.`}>
+		<Section title="Questions" description={`${open.length} open, ${answered} answered${skipped.length ? `, ${skipped.length} skipped` : ""}. ${advice}`}>
 			{open.length > 0 && (
 				<ul className="divide-y divide-rule panel text-sm">
 					{open.map((q) => (
@@ -705,26 +868,6 @@ function QuestionList({ essay, onStatus }: { essay: Essay; onStatus: (q: Questio
 	);
 }
 
-/** Splits text into plain and highlighted runs for the audit's excerpts. */
-function highlight(text: string, excerpts: string[]): ReactNode[] {
-	const ranges: [number, number][] = [];
-	for (const excerpt of excerpts) {
-		const at = text.indexOf(excerpt);
-		if (at !== -1) ranges.push([at, at + excerpt.length]);
-	}
-	ranges.sort((a, b) => a[0] - b[0]);
-	const out: ReactNode[] = [];
-	let cursor = 0;
-	for (const [start, end] of ranges) {
-		if (start < cursor) continue;
-		if (start > cursor) out.push(text.slice(cursor, start));
-		out.push(<mark key={start}>{text.slice(start, end)}</mark>);
-		cursor = end;
-	}
-	if (cursor < text.length) out.push(text.slice(cursor));
-	return out;
-}
-
 const KIND_LABEL: Record<Version["kind"], string> = { draft: "Draft", revision: "Revision", tighten: "Cut to limit", manual: "Your edit" };
 
 function LengthMeter({ text, essay }: { text: string; essay: Essay }) {
@@ -747,6 +890,7 @@ function LengthMeter({ text, essay }: { text: string; essay: Essay }) {
 			<span className={cx("mono text-sm", over ? "text-error" : near ? "text-success" : "text-ink-2")}>
 				{count.toLocaleString()}
 				{limit ? ` / ${limit.value.toLocaleString()}` : ""} {unit}
+				{limit && over ? `, ${(count - limit.value).toLocaleString()} over` : ""}
 			</span>
 			<span className="text-sm text-muted">{other}</span>
 		</div>
@@ -756,6 +900,7 @@ function LengthMeter({ text, essay }: { text: string; essay: Essay }) {
 function DraftPanel({
 	essay,
 	selected,
+	edit,
 	stream,
 	busy,
 	status,
@@ -764,27 +909,34 @@ function DraftPanel({
 	onTighten,
 	onStop,
 	onAudit,
-	onManualSave,
+	onEdit,
+	onCancelEdit,
+	onSaveEdit,
 }: {
 	essay: Essay;
 	selected: Version | null;
+	edit: DraftEdit | null;
 	stream: string | null;
-	busy: Busy;
+	busy: WorkKind | null;
 	status: string | null;
 	disabled: boolean;
 	onSelectVersion: (id: string) => void;
 	onTighten: () => void;
 	onStop: () => void;
 	onAudit: () => void;
-	onManualSave: (text: string) => Promise<void>;
+	onEdit: (text: string) => void;
+	onCancelEdit: () => void;
+	onSaveEdit: (text: string) => void;
 }) {
-	const [editing, setEditing] = useState(false);
-	const [editText, setEditText] = useState("");
 	const [copied, setCopied] = useState(false);
-	const [saveError, setSaveError] = useState<string | null>(null);
+	const [copyError, setCopyError] = useState<string | null>(null);
 	const versions = essay.versions;
 	const audit: Audit | null = essay.audit && selected && essay.audit.versionId === selected.id ? essay.audit : null;
-	const marked = useMemo(() => (selected && audit ? highlight(selected.text, audit.issues.map((i) => i.excerpt)) : null), [selected, audit]);
+	const marked = useMemo(() => (
+		selected && audit
+			? markExcerpts(selected.text, audit.issues.map((i) => i.excerpt)).map((r, i) => (r.marked ? <mark key={i}>{r.text}</mark> : r.text))
+			: null
+	), [selected, audit]);
 
 	if (stream !== null) {
 		return (
@@ -811,14 +963,21 @@ function DraftPanel({
 
 	const isLatest = selected.id === versions.at(-1)?.id;
 	const over = measure(selected.text, essay.limit).over;
+	// Beside the length meter, where the problem shows, not under a long draft.
+	const cut = over && essay.limit && !edit && (
+		<Button size="sm" variant="primary" onClick={onTighten} disabled={disabled}>
+			Cut to {essay.limit.value} {essay.limit.unit}
+		</Button>
+	);
 
 	const copy = async () => {
 		try {
 			await navigator.clipboard.writeText(selected.text);
+			setCopyError(null);
 			setCopied(true);
 			setTimeout(() => setCopied(false), 1500);
 		} catch {
-			setSaveError("The browser blocked clipboard access. Select the text and copy it instead.");
+			setCopyError("The browser blocked clipboard access. Select the text and copy it instead.");
 		}
 	};
 
@@ -837,32 +996,28 @@ function DraftPanel({
 		>
 			<div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
 				<LengthMeter text={selected.text} essay={essay} />
+				{cut}
 				{selected.angle && <span className="text-xs text-muted">Angle: {selected.angle}</span>}
 				{!isLatest && <Badge tone="warn">Older version: the chat revises the latest</Badge>}
 			</div>
 			{selected.instruction && <p className="mb-2 line-clamp-2 text-xs text-muted" title={selected.instruction}>Change: {selected.instruction}</p>}
 
-			{editing ? (
+			{selected.warning && (
+				<Notice tone="warn" className="mb-2">
+					{selected.warning}
+				</Notice>
+			)}
+
+			{edit ? (
 				<div className="grid gap-2">
-					<TextArea value={editText} onChange={(e) => setEditText(e.target.value)} rows={18} className="essay-text" />
-					<LengthMeter text={editText} essay={essay} />
-					{saveError && <Notice>{saveError}</Notice>}
+					<TextArea value={edit.text} onChange={(e) => onEdit(e.target.value)} rows={18} className="essay-text" aria-label="Edit the draft" />
+					<LengthMeter text={edit.text} essay={essay} />
+					{edit.error && <Notice>{edit.error}</Notice>}
 					<div className="flex gap-2">
-						<Button
-							variant="primary"
-							onClick={async () => {
-								setSaveError(null);
-								try {
-									await onManualSave(editText);
-									setEditing(false);
-								} catch (err) {
-									setSaveError(messageOf(err));
-								}
-							}}
-						>
+						<Button variant="primary" busy={edit.saving} onClick={() => onSaveEdit(edit.text)}>
 							Save as new version
 						</Button>
-						<Button variant="ghost" onClick={() => setEditing(false)}>
+						<Button variant="ghost" disabled={edit.saving} onClick={onCancelEdit}>
 							Cancel
 						</Button>
 					</div>
@@ -877,26 +1032,19 @@ function DraftPanel({
 							<CopyIcon width={14} height={14} />
 							{copied ? "Copied" : "Copy"}
 						</Button>
-						<Button
-							size="sm"
-							onClick={() => {
-								setEditText(selected.text);
-								setEditing(true);
-							}}
-							disabled={disabled}
-						>
+						<Button size="sm" onClick={() => onEdit(selected.text)} disabled={disabled}>
 							Edit
 						</Button>
 						<Button size="sm" onClick={onAudit} busy={busy === "audit"} disabled={disabled && busy !== "audit"}>
 							Check facts
 						</Button>
-						{over && essay.limit && (
-							<Button size="sm" variant="primary" onClick={onTighten} disabled={disabled}>
-								Cut to {essay.limit.value} {essay.limit.unit}
+						{busy === "audit" && (
+							<Button size="sm" variant="ghost" onClick={onStop}>
+								Stop
 							</Button>
 						)}
 					</div>
-					{saveError && <Notice className="mt-2">{saveError}</Notice>}
+					{copyError && <Notice className="mt-2">{copyError}</Notice>}
 				</>
 			)}
 
@@ -916,11 +1064,16 @@ function AuditView({ audit }: { audit: Audit }) {
 				{audit.issues.length === 0 ? <Badge tone="ok">No problems found</Badge> : <Badge tone="warn">{audit.issues.length} to review</Badge>}
 			</div>
 			<p className="text-sm text-muted">{audit.summary}</p>
+			{audit.warning && (
+				<Notice tone="warn" className="mt-2">
+					{audit.warning}
+				</Notice>
+			)}
 			{audit.issues.length > 0 && (
 				<ul className="mt-3 grid gap-3">
 					{audit.issues.map((issue, i) => (
 						<li key={i} className="border-l-2 border-warn pl-3 text-sm">
-							<p className="essay-text text-md">“{issue.excerpt}”</p>
+							{issue.excerpt.trim() && <p className="essay-text text-md">“{issue.excerpt}”</p>}
 							<p className="mt-1">
 								<Badge tone="warn">{PROBLEM_LABEL[issue.problem]}</Badge> <span className="text-muted">{issue.explanation}</span>
 							</p>

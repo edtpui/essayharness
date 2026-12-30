@@ -1,4 +1,4 @@
-import { ExperienceInputSchema } from "@/lib/types";
+import { ExperienceUpdateSchema } from "@/lib/types";
 import { deleteExperience, updateExperience } from "@/server/bank";
 import { entries, experiences } from "@/server/db";
 import { handler, idFrom, json, readBody, type IdContext } from "@/server/http";
@@ -18,8 +18,8 @@ export const GET = handler(async (_req: Request, ctx: IdContext) => {
 
 export const PUT = handler(async (req: Request, ctx: IdContext) => {
 	const id = await idFrom(ctx);
-	const input = await readBody(req, ExperienceInputSchema);
-	return json({ experience: await updateExperience(id, input) });
+	const { baseUpdatedAt, ...input } = await readBody(req, ExperienceUpdateSchema);
+	return json({ experience: await updateExperience(id, input, baseUpdatedAt) });
 });
 
 export const DELETE = handler(async (_req: Request, ctx: IdContext) => {

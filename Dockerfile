@@ -14,7 +14,11 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     PORT=3000 \
     SE_DATA_DIR=/var/lib/essayharness
-COPY --from=builder --chown=node:node /app/.next/standalone ./
+# Only what the server needs: the standalone folder can also hold project files
+# that file tracing swept in.
+COPY --from=builder --chown=node:node /app/.next/standalone/server.js /app/.next/standalone/package.json ./
+COPY --from=builder --chown=node:node /app/.next/standalone/.next ./.next
+COPY --from=builder --chown=node:node /app/.next/standalone/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 COPY --from=builder --chown=node:node /app/public ./public
 RUN mkdir -p /var/lib/essayharness && chown -R node:node /var/lib/essayharness

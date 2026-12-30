@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { HttpError, LlmError } from "./errors";
+import { HttpError, LlmError, StaleError } from "./errors";
 import { zodIssues } from "./llm/shared";
 import { CorruptRecordError, assertId } from "./store";
 
@@ -8,6 +8,7 @@ export function json(data: unknown, status = 200): Response {
 }
 
 export function errorResponse(err: unknown): Response {
+	if (err instanceof StaleError) return json({ error: err.message, kind: err.kind, current: err.current }, err.status);
 	if (err instanceof HttpError) return json({ error: err.message }, err.status);
 	if (err instanceof LlmError) return json({ error: err.message, kind: err.kind }, err.status);
 	if (err instanceof CorruptRecordError) {
@@ -29,7 +30,20 @@ export function handler<C>(fn: (req: Request, ctx: C) => Promise<Response>): (re
 	};
 }
 
+/** Matches proxyClientMaxBodySize in next.config.ts: a larger body reaches the
+ *  routes cut off, so it must be refused by size rather than fail to parse. */
+export const MAX_REQUEST_BYTES = 25 * 1024 * 1024;
+
+/** Refuses a body over the request limit, naming the real reason. */
+export function assertRequestSize(req: Request, advice: string): void {
+	const size = Number(req.headers.get("content-length"));
+	if (!(size > MAX_REQUEST_BYTES)) return;
+	const mb = Math.max(Math.ceil(size / (1024 * 1024)), 26);
+	throw new HttpError(413, `That is ${mb} MB in one upload; the limit is ${MAX_REQUEST_BYTES / (1024 * 1024)} MB. ${advice}`);
+}
+
 export async function readBody<T>(req: Request, schema: ZodType<T>): Promise<T> {
+	assertRequestSize(req, "Nothing was saved.");
 	let raw: unknown;
 	try {
 		raw = await req.json();

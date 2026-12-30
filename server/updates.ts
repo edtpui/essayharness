@@ -75,7 +75,7 @@ export function parseLatestRelease(json: unknown): LatestRelease | null {
 export function currentVersion(): string | null {
 	const fromEnv = process.env.SE_APP_VERSION?.trim();
 	if (fromEnv) return fromEnv.replace(/^v/i, "");
-	const candidates = [path.join(process.cwd(), "package.json")];
+	const candidates = [path.join(/*turbopackIgnore: true*/ process.cwd(), "package.json")];
 	if (process.argv[1]) candidates.push(path.join(path.dirname(process.argv[1]), "package.json"));
 	for (const candidate of candidates) {
 		try {

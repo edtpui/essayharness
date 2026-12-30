@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import Link from "next/link";
 import { api, messageOf } from "@/lib/api";
 import { createForceSimulation, forceLayout, type ForceSimulation, type Point } from "@/lib/force-layout";
+import { groupNodes } from "@/lib/graph-list";
 import { CATEGORIES, CATEGORY_LABELS, GRAPH_NODE_KINDS, type Category, type GraphData, type GraphNode, type GraphNodeKind } from "@/lib/types";
 import { normalizeForMatch } from "@/lib/text";
 import { Badge, Button, EmptyState, Notice, PageHeader, TextInput, cx } from "../ui";
@@ -55,6 +56,9 @@ export function GraphPage() {
 	const [shown, setShown] = useState<Record<GraphNodeKind, boolean>>({ experience: true, skill: true, person: true, essay: true, document: true });
 	const [query, setQuery] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
+	const [asList, setAsList] = useState(false);
+	// Set by a choice from a list, which moves focus to the details. Mouse clicks in the graph leave it alone.
+	const [focusDetails, setFocusDetails] = useState(false);
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [view, setView] = useState<View>({ x: -600, y: -450, w: 1200, h: 900 });
 	const [positions, setPositions] = useState<Map<string, Point>>(new Map());
@@ -70,7 +74,8 @@ export function GraphPage() {
 		const el = svgRef.current;
 		if (!el) return;
 		const observer = new ResizeObserver(([entry]) => {
-			if (entry) setBox({ width: Math.max(1, entry.contentRect.width), height: Math.max(1, entry.contentRect.height) });
+			// Hidden behind the list, it measures zero; keep the last real size.
+			if (entry && entry.contentRect.width > 0) setBox({ width: Math.max(1, entry.contentRect.width), height: Math.max(1, entry.contentRect.height) });
 		});
 		observer.observe(el);
 		// Wheel-zooming the graph must not scroll the page behind it. React's
@@ -200,6 +205,14 @@ export function GraphPage() {
 	const focusSet = focus ? new Set([focus, ...(neighbors.get(focus) ?? [])]) : null;
 	const byId = useMemo(() => new Map(visible.nodes.map((n) => [n.id, n])), [visible.nodes]);
 	const selectedNode = selected ? byId.get(selected) ?? null : null;
+
+	const found = useMemo(() => groupNodes(visible.nodes, matches), [visible.nodes, matches]);
+	const choose = (id: string) => {
+		setSelected(id);
+		setFocusDetails(true);
+		const p = positions.get(id);
+		if (p) centerTarget.current = p;
+	};
 
 	const toGraph = (clientX: number, clientY: number): Point => {
 		const rect = svgRef.current!.getBoundingClientRect();
@@ -344,7 +357,7 @@ export function GraphPage() {
 		<>
 			<PageHeader
 				title="Graph"
-				description="Your experiences, linked by the qualities and people they share, the essays that use them, and the documents they came from. Scroll to zoom, drag to pan, drag a node to rearrange the graph, click a node for details."
+				description="Your experiences, linked by the qualities and people they share, the essays that use them, and the documents they came from. Scroll to zoom, drag to pan, drag a node to rearrange the graph, click a node for details. View as list works without a mouse."
 			/>
 			{error && <Notice className="mb-4">{error}</Notice>}
 			{graph && graph.nodes.length === 0 ? (
@@ -362,11 +375,21 @@ export function GraphPage() {
 								</label>
 							))}
 							<TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find…" className="h-8 max-w-48" aria-label="Find in graph" />
-							<Button size="sm" onClick={() => fitView(positions)}>
-								Fit view
+							{!asList && (
+								<Button size="sm" onClick={() => fitView(positions)}>
+									Fit view
+								</Button>
+							)}
+							<Button size="sm" aria-pressed={asList} onClick={() => setAsList((v) => !v)}>
+								View as list
 							</Button>
+							<span role="status" className="text-xs text-muted">
+								{matches ? (matches.size ? `${matches.size} found` : "Nothing found") : ""}
+							</span>
 						</div>
-						<div className="relative h-[calc(100vh-15rem)] min-h-[420px] overflow-hidden panel">
+						{(asList || matches) && found.length > 0 && <NodeList groups={found} selected={selected} onChoose={choose} compact={!asList} />}
+						{asList && !graph && <p className="text-sm text-muted">Loading…</p>}
+						<div hidden={asList} className="relative h-[calc(100vh-15rem)] min-h-[420px] overflow-hidden panel">
 							{!graph && <p className="p-4 text-sm text-muted">Loading…</p>}
 							<svg
 								ref={svgRef}
@@ -377,7 +400,7 @@ export function GraphPage() {
 								onPointerMove={onPointerMove}
 								onPointerUp={onPointerUp}
 								role="img"
-								aria-label="Experience graph"
+								aria-label="Experience graph. View as list shows the same items as buttons."
 							>
 								<defs>
 									{GLOW_DEFS.map((g) => (
@@ -465,13 +488,15 @@ export function GraphPage() {
 
 					<aside className="grid min-w-0 content-start gap-4 text-sm [&>*]:min-w-0">
 						{selectedNode ? (
-							<NodeDetails node={selectedNode} neighbors={[...(neighbors.get(selectedNode.id) ?? [])].map((id) => byId.get(id)).filter((n): n is GraphNode => Boolean(n))} onSelect={(id) => {
-								setSelected(id);
-								const p = positions.get(id);
-								if (p) centerTarget.current = p;
-							}} />
+							<NodeDetails
+								node={selectedNode}
+								neighbors={[...(neighbors.get(selectedNode.id) ?? [])].map((id) => byId.get(id)).filter((n): n is GraphNode => Boolean(n))}
+								takeFocus={focusDetails}
+								onFocused={() => setFocusDetails(false)}
+								onSelect={choose}
+							/>
 						) : (
-							<p className="text-muted">Click a node to see what it connects to.</p>
+							<p className="text-muted">Click a node, or choose one from the list, to see what it connects to.</p>
 						)}
 						<div>
 							<p className="mb-1.5 text-xs font-medium text-muted">Experience categories</p>
@@ -495,7 +520,41 @@ export function GraphPage() {
 	);
 }
 
-function NodeDetails({ node, neighbors, onSelect }: { node: GraphNode; neighbors: GraphNode[]; onSelect: (id: string) => void }) {
+/** Nodes as buttons: what Find found, or the whole graph. */
+function NodeList({ groups, selected, onChoose, compact }: { groups: { kind: GraphNodeKind; nodes: GraphNode[] }[]; selected: string | null; onChoose: (id: string) => void; compact: boolean }) {
+	return (
+		<div className={cx("panel mb-2 grid gap-3 px-3 py-3", compact && "max-h-56 overflow-y-auto")}>
+			{groups.map((group) => (
+				<section key={group.kind} aria-label={KIND_LABEL[group.kind]}>
+					<h2 className="mb-1 text-sm font-medium">{KIND_LABEL[group.kind]}</h2>
+					<ul className="grid gap-0.5 sm:grid-cols-2">
+						{group.nodes.map((n) => (
+							<li key={n.id} className="min-w-0">
+								<button
+									type="button"
+									aria-current={n.id === selected || undefined}
+									className={cx("block w-full truncate rounded px-1.5 py-1 text-left text-sm hover:bg-paper-2", n.id === selected && "bg-accent-wash")}
+									onClick={() => onChoose(n.id)}
+									title={n.label}
+								>
+									{n.label}
+								</button>
+							</li>
+						))}
+					</ul>
+				</section>
+			))}
+		</div>
+	);
+}
+
+function NodeDetails({ node, neighbors, takeFocus, onFocused, onSelect }: { node: GraphNode; neighbors: GraphNode[]; takeFocus: boolean; onFocused: () => void; onSelect: (id: string) => void }) {
+	const nameRef = useRef<HTMLParagraphElement>(null);
+	useEffect(() => {
+		if (!takeFocus) return;
+		nameRef.current?.focus();
+		onFocused();
+	}, [takeFocus, onFocused]);
 	const kindLabel: Record<GraphNodeKind, string> = { experience: "Experience", skill: "Quality", person: "Person", essay: "Essay", document: "Document" };
 	return (
 		<div className="panel px-3 py-3">
@@ -503,7 +562,7 @@ function NodeDetails({ node, neighbors, onSelect }: { node: GraphNode; neighbors
 				<Badge tone={node.kind === "essay" ? "accent" : "neutral"}>{kindLabel[node.kind]}</Badge>
 				{node.category && <span className="inline-block size-2.5 rounded-full" style={{ background: CATEGORY_COLORS[node.category] }} />}
 			</div>
-			<p className="font-medium">{node.label}</p>
+			<p ref={nameRef} tabIndex={-1} className="font-medium">{node.label}</p>
 			{node.detail && <p className="mt-1 text-muted">{node.detail}</p>}
 			{node.href && (
 				<Link href={node.href} className="mt-2 inline-block">

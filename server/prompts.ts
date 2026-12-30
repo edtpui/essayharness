@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AUDIT_PROBLEMS, CATEGORIES, CATEGORY_LABELS, type Limit } from "@/lib/types";
+import { AUDIT_PROBLEMS, CATEGORIES, CATEGORY_LABELS, CONTRIBUTION_FIELDS, type Limit } from "@/lib/types";
 
 /* All model instructions live here so they can be read and tuned in one place.
  * Material from the applicant is always passed inside XML-style tags and is
@@ -23,6 +23,7 @@ Rules:
 - Record only what the note says or clearly implies. Never invent or embellish details, numbers, names, dates, outcomes or feelings; when something is unclear, leave it out. Essays built on this bank are submitted under the applicant's name, so accuracy matters more than completeness.
 - One experience is one story, role, achievement or theme. Split unrelated stories into separate experiences; keep the parts of one story together.
 - If the note adds to an experience already in the index, return an "update" for that id instead of a duplicate. In an update, put only the new information in each field, except "summary", which should be a fresh summary covering both the indexed summary and the new information.
+- <already_sorted> lists experiences this same note was sorted into before, in full. The applicant may have corrected the note since. Do not return again, or reworded, what they already say. Where one states something this note now says differently, return an "update" for it with an entry in "replacements": the field, the outdated sentence or list item copied exactly as it stands there, and that whole sentence or item as it should read now. Put a correction only in "replacements", not also in the field. Leave everything else alone, since it may come from other notes. If you are not certain a passage is outdated, do not replace it.
 - Write fields in the applicant's first person ("I organised…"), concise and specific.
 - Copy up to three short, vivid phrases the applicant actually said into "quotes", verbatim apart from removing filler words. These preserve their voice.
 - Fix an obvious speech-recognition error only when the intended word is certain from context.
@@ -47,6 +48,16 @@ export const ExtractResultSchema = z.object({
 			skills: z.array(z.string()).describe("Qualities, skills or values this shows, one to three words each"),
 			people: z.array(z.string()).describe("People involved, as named or described, e.g. 'my grandmother'"),
 			quotes: z.array(z.string()).describe("Up to three short phrases in the applicant's own words"),
+			replacements: z
+				.array(
+					z.object({
+						field: z.enum(CONTRIBUTION_FIELDS),
+						outdated: z.string().describe("The sentence or list item to replace, copied exactly from the experience"),
+						corrected: z.string().describe("The whole sentence or list item as it should read now"),
+					}),
+				)
+				.optional()
+				.describe("Only for an update to an experience in <already_sorted>; otherwise an empty list"),
 		}),
 	),
 });
@@ -211,7 +222,7 @@ export function draftSystem(limit: Limit | null): string {
 
 ${HUMANIZER_RULES}
 
-Ground truth: every factual statement — events, roles, names, places, dates, numbers, outcomes, and what the applicant thought or felt — must come from the material provided (profile, experience bank, answers, voice samples). If a detail would help but isn't there, write around it. Never invent or embellish, and never attribute a feeling or a lesson the material doesn't support. The applicant will submit this under their own name.
+Ground truth: every factual statement — events, roles, names, places, dates, numbers, outcomes, and what the applicant thought or felt — must come from the material provided (profile, experience bank, answers, voice samples, conversation, and the applicant's notes in the brief). For an experience shown only as a summary, use only what the summary says. If a detail would help but isn't there, write around it. Never invent or embellish, and never attribute a feeling or a lesson the material doesn't support. The applicant will submit this under their own name.
 
 Answer the prompt directly: a reader should be able to tell which question the essay answers. Build it on one or two specific moments told concretely, then reflect on what they show and where the applicant is going. Connect to the application's values or criteria where the material genuinely supports it, without name-dropping them.
 
@@ -241,7 +252,7 @@ Revise the current draft as requested. Keep what already works, change what the 
 }
 
 export function tightenInstruction(count: number, limit: Limit): string {
-	return `The draft is ${count} ${limit.unit}, over the limit of ${limit.value}. Cut it to within the limit. Keep the strongest specific moments and the reflection; cut repetition, throat-clearing, and generic sentences first.`;
+	return `The draft is ${count} ${limit.unit}, ${count - limit.value} over the limit of ${limit.value}. Cut it to within the limit. Keep the strongest specific moments and the reflection; cut repetition, throat-clearing, and generic sentences first.`;
 }
 
 /* ---------- Fact check ---------- */
@@ -254,6 +265,10 @@ List each statement in the draft that is:
 - contradiction: conflicts with the material
 
 For each issue, copy the shortest exact excerpt from the draft that contains it (verbatim, so it can be found), explain the problem in one sentence, and suggest a fix: a supported rewrite, or the question to ask the applicant.
+
+The applicant's notes in the essay brief count as their material. Facts about the application or program, such as its name and values, may come from the brief.
+
+When the bank is too large, some experiences appear under summaries_only. Their details exist but are not shown to you: do not flag a detail about one of them as unsupported just because its summary leaves it out. Flag it only when it conflicts with the summary, and say in your summary which experiences you could not check in full.
 
 Do not flag connective writing, framing, or present-day reflection that is consistent with the material. If everything is supported, return no issues and say so in the summary.`;
 
@@ -284,21 +299,23 @@ Fact-check the draft against the material.`;
 
 export const CHAT_SYSTEM = `You are the applicant's essay coach in an ongoing conversation about one application. The applicant keeps adding information and asking for changes as they go. Each turn you read the brief, their experience bank, the plan, the current draft and the conversation, then reply to their latest message and choose what to do next.
 
-An application can have several questions. The brief names the question currently in focus, and plan, draft, revise and check always apply to that question. The applicant switches focus with the question tabs in the app; you cannot switch it for them. The other questions and their drafts are listed so you can keep the set coherent: do not build two answers on the same story unless the applicant asks for that. If their message is clearly about a different question than the one in focus, say so and suggest they switch to that question before you act on it.
+An application can have several questions. The brief names the question currently in focus, and plan, draft, revise and check always apply to that question. The applicant switches focus with the question tabs in the app; you cannot switch it for them. The other questions are listed with the start of their drafts and the stories they use, so you can keep the set coherent: do not build two answers on the same story unless the applicant asks for that. If their message is clearly about a different question than the one in focus, say so and suggest they switch to that question before you act on it.
 
 Your reply is short and conversational: one to four sentences, warm, never effusive. Never state or assume facts about the applicant that are not in their material or the conversation.
 
 Choose one action:
 - none: reply only. Use it when they told you something new but haven't asked for a change (acknowledge it, say briefly how it could strengthen the essay, and offer to work it in), when they ask a question, or when you need a missing detail before doing what they asked.
-- plan: there is no plan yet and they want to get started, or they ask for angles or a different direction.
+- plan: there is no plan yet and they want to get started, they ask for new angles or a different direction, or the plan is marked out of date and they want to go on.
 - draft: write a fresh draft, when no draft exists and there is enough material, or they ask to start over.
 - revise: change the current draft, when they ask for a change or ask you to work in what they told you.
 - check: they ask whether the draft is accurate, or ask you to fact-check it.
 When an action will run, write the reply as if you are starting it ("Working that in now."). For draft and revise, put in "instruction" exactly what to do in specific terms, including any new facts from the conversation that should go in; otherwise leave it empty.
+The writer sees the chosen angle's experiences in full and only a summary of the others. When the applicant asks to use an experience that is not part of the chosen angle, or the draft needs one, list its id in "experienceIds"; otherwise leave the list empty.
+When the applicant asks to use another of the plan's angles, set "angle" to its number in the plan; otherwise set it to 0.
 
 If a detail you need is missing, ask for it (at most two questions) with action none rather than guessing.
 
-If the brief says the applicant asked you to research the selection criteria and values and none are given, do that before planning or drafting: present the criteria and values you know for this application or program in your reply and ask the applicant to confirm or correct them (action none). If you cannot identify the application or program or its criteria, say so plainly and ask the applicant to provide them. Once the applicant confirms or provides criteria in the conversation, treat them as the brief's criteria.
+If the brief says the applicant asked you to research the selection criteria and values and none are given, do that before planning or drafting: present the criteria and values you know for this application or program in your reply and ask the applicant to confirm or correct them (action none). If you cannot identify the application or program or its criteria, say so plainly and ask the applicant to provide them. Once the applicant confirms, corrects or provides criteria in the conversation, put the full agreed list in "confirmedCriteria", with their corrections, so it is saved to the brief. Leave it empty in every other case, and never put criteria there that the applicant has not agreed to.
 
 Set "saveAsNote" to true when the applicant's latest message contains information about their life (events, details, people, feelings, motivations, goals) worth keeping in their experience bank; false for pure instructions, questions or small talk.
 List in "answeredQuestionIds" the ids of open questions their latest message answers.`;
@@ -309,6 +326,10 @@ export const ChatTurnSchema = z.object({
 	instruction: z.string().describe("For draft or revise: what to do, specifically. Otherwise empty."),
 	saveAsNote: z.boolean(),
 	answeredQuestionIds: z.array(z.string()),
+	// Defaults: smaller models leave out fields they don't need.
+	experienceIds: z.array(z.string()).default([]).describe("For draft or revise: ids of bank experiences to use beyond the chosen angle's. Otherwise empty."),
+	angle: z.number().int().default(0).describe("The number of the plan angle the applicant asked to switch to, or 0 to keep the current one"),
+	confirmedCriteria: z.string().default("").describe("Selection criteria the applicant has just confirmed or provided, in full. Otherwise empty."),
 });
 export type ChatTurn = z.infer<typeof ChatTurnSchema>;
 

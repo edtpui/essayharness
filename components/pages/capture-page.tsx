@@ -1,13 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { api, messageOf } from "@/lib/api";
-import type { Entry, Experience, Interview } from "@/lib/types";
-import { formatDateTime } from "@/lib/text";
-import { DictationField } from "../dictation";
+import { addPhrase, afterCaptureSaved, drafts, parseCapture, storedCapture, undoDiscard, type CaptureDraft } from "@/lib/drafts";
+import { isReviewing, isSorting, savedNotice, unreadableText, unsortedCount, unsortedText, uploadEach, type UploadItem } from "@/lib/notes";
+import type { EntryView, Experience, Interview } from "@/lib/types";
+import { formatDateTime, truncate } from "@/lib/text";
+import { useSortingNeedsKey } from "../app-context";
+import { DictationField, type DictationControl } from "../dictation";
 import { ChevronIcon } from "../icons";
 import { Badge, Button, EmptyState, Notice, PageHeader, Section, TextArea, cx } from "../ui";
+import { UndoDelete, type Deleted } from "../undo-delete";
+import { useRecordEdit, useStoredDraft } from "../use-local-draft";
 
 const STARTERS = [
 	"Tell me about a time you faced a real setback. What happened, and what did you do next?",
@@ -26,63 +31,57 @@ const STARTERS = [
 
 const DRAFT_KEY = "capture-draft-v1";
 
-interface Draft {
-	text: string;
-	prompt: string;
-	interviewQuestionId: string | null;
-	dictated: boolean;
-}
+/** The note last discarded, kept until the offer to undo runs out. */
+const DISCARDED_KEY = "capture-discarded-v1";
+const UNDO_DISCARD_MS = 15_000;
 
-const EMPTY_DRAFT: Draft = { text: "", prompt: "", interviewQuestionId: null, dictated: false };
-
-function loadDraft(): Draft {
-	try {
-		const raw = localStorage.getItem(DRAFT_KEY);
-		return raw ? { ...EMPTY_DRAFT, ...(JSON.parse(raw) as Partial<Draft>) } : EMPTY_DRAFT;
-	} catch {
-		return EMPTY_DRAFT;
-	}
-}
-
-function storeDraft(draft: Draft) {
-	try {
-		if (draft.text.trim() || draft.prompt) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-		else localStorage.removeItem(DRAFT_KEY);
-	} catch {
-		// storage unavailable: the draft just isn't kept across reloads
-	}
+/** Changes the stored draft itself, so it also works for a phrase that arrives after leaving the page. */
+function changeDraft(change: (draft: CaptureDraft) => CaptureDraft) {
+	drafts.set(DRAFT_KEY, storedCapture(change(parseCapture(drafts.get(DRAFT_KEY)))));
 }
 
 export function CapturePage() {
-	const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-	const [restored, setRestored] = useState(false);
-	const [saving, setSaving] = useState(false);
+	const rawDraft = useStoredDraft(DRAFT_KEY);
+	const draft = useMemo(() => parseCapture(rawDraft), [rawDraft]);
+	const discarded = useStoredDraft(DISCARDED_KEY);
+	const dictation = useRef<DictationControl>(null);
+	const [saving, setSaving] = useState<null | "save" | "discard">(null);
 	const [saveError, setSaveError] = useState<string | null>(null);
-	const [savedNote, setSavedNote] = useState<string | null>(null);
-	const [entries, setEntries] = useState<Entry[] | null>(null);
+	const [savedId, setSavedId] = useState<string | null>(null);
+	const [entries, setEntries] = useState<EntryView[] | null>(null);
 	const [titles, setTitles] = useState<Record<string, string>>({});
+	const [unreadable, setUnreadable] = useState<string[]>([]);
 	const [interview, setInterview] = useState<Interview | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
-	const [sorting, setSorting] = useState<Set<string>>(new Set());
+	const [sortError, setSortError] = useState<string | null>(null);
+	const [sortingAll, setSortingAll] = useState(false);
+	const [deleted, setDeleted] = useState<Deleted | null>(null);
 	const boxRef = useRef<HTMLDivElement>(null);
+	const needsKey = useSortingNeedsKey();
 
 	useEffect(() => {
-		setDraft(loadDraft());
-		setRestored(true);
-	}, []);
-	useEffect(() => {
-		if (restored) storeDraft(draft);
-	}, [draft, restored]);
+		if (!discarded) return;
+		const timer = setTimeout(() => drafts.set(DISCARDED_KEY, null), UNDO_DISCARD_MS);
+		return () => clearTimeout(timer);
+	}, [discarded]);
+
+	// Answers are applied in the order they were asked for: a slow poll must not undo a newer change.
+	const asked = useRef(0);
+	const applied = useRef(0);
 
 	const load = useCallback(async () => {
+		const turn = ++asked.current;
 		try {
 			const [e, x, iv] = await Promise.all([
-				api<{ entries: Entry[] }>("/api/entries"),
-				api<{ experiences: Experience[] }>("/api/experiences"),
+				api<{ entries: EntryView[]; unreadable: string[] }>("/api/entries"),
+				api<{ experiences: Experience[]; unreadable: string[] }>("/api/experiences"),
 				api<{ interview: Interview }>("/api/interview"),
 			]);
+			if (turn < applied.current) return;
+			applied.current = turn;
 			setEntries(e.entries);
 			setTitles(Object.fromEntries(x.experiences.map((exp) => [exp.id, exp.title])));
+			setUnreadable([...e.unreadable, ...x.unreadable]);
 			setInterview(iv.interview);
 			setLoadError(null);
 		} catch (err) {
@@ -90,64 +89,82 @@ export function CapturePage() {
 		}
 	}, []);
 
+	const showEntry = useCallback((entry: EntryView) => {
+		applied.current = ++asked.current;
+		setEntries((list) => (list?.some((e) => e.id === entry.id) ? list.map((e) => (e.id === entry.id ? entry : e)) : [entry, ...(list ?? [])]));
+	}, []);
+
+	// Keep statuses fresh while anything is being worked on, and once more when it ends.
+	const busy = (entries ?? []).some((e) => isSorting(e) || isReviewing(e));
 	useEffect(() => {
 		void load();
-	}, [load]);
-
-	// Keep statuses fresh while anything is being sorted.
-	const busy =
-		sorting.size > 0 ||
-		(entries ?? []).some((e) => e.extraction.status === "running" || e.review?.status === "running" || e.review?.status === "pending" || (e.source === "import" && e.extraction.status === "pending"));
-	useEffect(() => {
 		if (!busy) return;
 		const timer = setInterval(() => void load(), 3000);
 		return () => clearInterval(timer);
 	}, [busy, load]);
 
-	const sort = useCallback(
-		(id: string) => {
-			setSorting((s) => new Set(s).add(id));
-			api(`/api/entries/${id}/extract`, { method: "POST" })
-				.catch((err) => setLoadError(messageOf(err)))
-				.finally(() => {
-					setSorting((s) => {
-						const next = new Set(s);
-						next.delete(id);
-						return next;
-					});
-					void load();
-				});
-		},
-		[load],
-	);
-
-	const save = async () => {
-		setSaving(true);
-		setSaveError(null);
-		setSavedNote(null);
+	const sortAll = async () => {
+		setSortingAll(true);
+		setSortError(null);
 		try {
-			const { entry } = await api<{ entry: Entry }>("/api/entries", {
-				body: {
-					text: draft.text,
-					source: draft.interviewQuestionId ? "interview" : draft.dictated ? "dictation" : "typed",
-					prompt: draft.prompt || undefined,
-					interviewQuestionId: draft.interviewQuestionId,
-					extract: false,
-				},
-			});
-			setDraft(EMPTY_DRAFT);
-			setSavedNote("Saved. Sorting it into your experience bank in the background. You can keep going.");
-			setEntries((list) => [entry, ...(list ?? [])]);
-			sort(entry.id);
+			await api("/api/entries/sort-pending", { method: "POST" });
 		} catch (err) {
-			setSaveError(messageOf(err));
+			setSortError(messageOf(err));
 		} finally {
-			setSaving(false);
+			await load();
+			setSortingAll(false);
 		}
 	};
 
+	const save = async () => {
+		setSaving("save");
+		setSaveError(null);
+		setSavedId(null);
+		try {
+			await dictation.current?.finish();
+			if (dictation.current?.failed) throw new Error("Part of your recording has not been transcribed yet. Choose Try again or Discard it under the box, then save.");
+			const submitted = parseCapture(drafts.get(DRAFT_KEY));
+			if (!submitted.text.trim()) return;
+			const { entry } = await api<{ entry: EntryView }>("/api/entries", {
+				body: {
+					text: submitted.text,
+					source: submitted.interviewQuestionId ? "interview" : submitted.dictated ? "dictation" : "typed",
+					prompt: submitted.prompt || undefined,
+					interviewQuestionId: submitted.interviewQuestionId,
+				},
+			});
+			// Anything added while it was being saved stays in the box.
+			changeDraft((d) => afterCaptureSaved(d, submitted));
+			showEntry(entry);
+			setSavedId(entry.id);
+		} catch (err) {
+			setSaveError(messageOf(err));
+		} finally {
+			setSaving(null);
+		}
+	};
+
+	const discard = async () => {
+		setSaving("discard");
+		// First everything said so far arrives, so that Undo brings back all of it.
+		await dictation.current?.finish();
+		drafts.set(DISCARDED_KEY, drafts.get(DRAFT_KEY));
+		drafts.set(DRAFT_KEY, null);
+		setSaveError(null);
+		setSaving(null);
+	};
+
+	const undo = () => {
+		changeDraft((d) => undoDiscard(d, parseCapture(discarded)));
+		drafts.set(DISCARDED_KEY, null);
+	};
+
+	const savedEntry = entries?.find((e) => e.id === savedId);
+	const saved = savedEntry && savedNotice(savedEntry);
+	const unsorted = unsortedCount(entries ?? []);
+
 	const choosePrompt = (prompt: string, interviewQuestionId: string | null = null) => {
-		setDraft((d) => ({ ...d, prompt, interviewQuestionId }));
+		changeDraft((d) => ({ ...d, prompt, interviewQuestionId }));
 		boxRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 		boxRef.current?.querySelector("textarea")?.focus();
 	};
@@ -166,36 +183,71 @@ export function CapturePage() {
 							<span className="font-medium">Answering: </span>
 							{draft.prompt}
 						</p>
-						<button type="button" className="shrink-0 text-xs underline" onClick={() => setDraft((d) => ({ ...d, prompt: "", interviewQuestionId: null }))}>
+						<button type="button" className="shrink-0 text-xs underline" onClick={() => changeDraft((d) => ({ ...d, prompt: "", interviewQuestionId: null }))}>
 							Clear
 						</button>
 					</div>
 				)}
 				<DictationField
 					value={draft.text}
-					onChange={(text) => setDraft((d) => ({ ...d, text }))}
-					onDictated={() => setDraft((d) => (d.dictated ? d : { ...d, dictated: true }))}
+					onChange={(text) => changeDraft((d) => ({ ...d, text }))}
+					onPhrase={(phrase) => changeDraft((d) => addPhrase(d, phrase))}
+					queueKey={DRAFT_KEY}
+					controlRef={dictation}
 					rows={9}
 					placeholder="Press Dictate and tell it the way you'd tell a friend: what happened, what you did, how it felt, what changed. Rambling is fine."
 					aria-label="Your note"
 					footer={
 						<>
 							{draft.text && (
-								<Button variant="ghost" onClick={() => setDraft(EMPTY_DRAFT)} disabled={saving}>
+								<Button variant="ghost" onClick={discard} busy={saving === "discard"} disabled={saving !== null}>
 									Discard
 								</Button>
 							)}
-							<Button variant="primary" onClick={save} busy={saving} disabled={!draft.text.trim()}>
+							<Button variant="primary" onClick={save} busy={saving === "save"} disabled={!draft.text.trim() || saving !== null}>
 								Save note
 							</Button>
 						</>
 					}
 				/>
 				{saveError && <Notice className="mt-3">{saveError}</Notice>}
-				{savedNote && <Notice tone="ok" className="mt-3">{savedNote}</Notice>}
+				{discarded && (
+					<Notice tone="info" className="mt-3">
+						Discarded.{" "}
+						<button type="button" className="underline" onClick={undo}>
+							Undo
+						</button>
+					</Notice>
+				)}
+				{saved && (
+					<Notice tone={saved.tone} className="mt-3">
+						{saved.text}
+						{saved.tone === "error" && (
+							<>
+								{" "}
+								<Link href="/settings" className="underline">
+									Open Settings
+								</Link>
+							</>
+						)}
+					</Notice>
+				)}
+				{needsKey && !saved && (
+					<Notice tone="warn" className="mt-3">
+						Your notes are saved without an API key, but sorting them into your bank needs one.{" "}
+						<Link href="/settings" className="underline">
+							Add a key in Settings
+						</Link>
+					</Notice>
+				)}
 			</div>
 
 			{loadError && <Notice className="mb-6">{loadError}</Notice>}
+			{unreadable.length > 0 && (
+				<Notice tone="warn" className="mb-6">
+					{unreadableText(unreadable)}
+				</Notice>
+			)}
 
 			<div data-tour="prompts" className="grid gap-x-8 lg:grid-cols-2">
 				<InterviewSection interview={interview} onAnswer={choosePrompt} onChange={setInterview} />
@@ -216,6 +268,26 @@ export function CapturePage() {
 			<ImportSection onImported={load} />
 
 			<Section title="Notes" description="Everything you've captured. Edit or re-sort a note, or delete it.">
+				{unsorted > 0 && (
+					<div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+						<span>{unsortedText(unsorted)}</span>
+						<Button size="sm" onClick={sortAll} busy={sortingAll}>
+							Sort {unsorted === 1 ? "it" : "them"}
+						</Button>
+					</div>
+				)}
+				{sortError && <Notice className="mb-3">{sortError}</Notice>}
+				{deleted && (
+					<UndoDelete
+						key={deleted.id}
+						item={deleted}
+						className="mb-3"
+						onDone={(restored) => {
+							setDeleted(null);
+							if (restored) void load();
+						}}
+					/>
+				)}
 				{entries === null ? (
 					<p className="text-sm text-muted">Loading…</p>
 				) : entries.length === 0 ? (
@@ -223,7 +295,16 @@ export function CapturePage() {
 				) : (
 					<ul className="divide-y divide-rule panel">
 						{entries.map((entry) => (
-							<EntryRow key={entry.id} entry={entry} titles={titles} queued={sorting.has(entry.id)} onSort={() => sort(entry.id)} onChanged={load} />
+							<EntryRow
+								key={entry.id}
+								entry={entry}
+								titles={titles}
+								onEntry={showEntry}
+								onDeleted={(item) => {
+									setDeleted(item);
+									void load();
+								}}
+							/>
 						))}
 					</ul>
 				)}
@@ -304,48 +385,48 @@ function InterviewSection({
 const ACCEPT = ".docx,.pdf,.txt,.md,.markdown,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 function ImportSection({ onImported }: { onImported: () => Promise<void> }) {
-	const [files, setFiles] = useState<File[]>([]);
+	const [items, setItems] = useState<UploadItem[]>([]);
 	const [sample, setSample] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [dragging, setDragging] = useState(false);
-	const [error, setError] = useState<string | null>(null);
 	const [done, setDone] = useState<string | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 
+	const add = (files: File[]) => setItems((current) => [...current, ...files.map((file) => ({ file, status: "ready" as const, error: "" }))]);
+
+	const send = async (file: File) => {
+		const form = new FormData();
+		form.append("file", file);
+		form.set("writingSample", String(sample));
+		const res = await fetch("/api/import", { method: "POST", body: form }).catch(() => {
+			throw new Error("Couldn't reach the app server. Is it still running?");
+		});
+		const data = (await res.json().catch(() => ({}))) as { failed?: { error: string }[]; error?: string };
+		const error = data.error ?? data.failed?.[0]?.error;
+		if (error || !res.ok) throw new Error(error ?? `The upload failed (${res.status}).`);
+	};
+
 	const upload = async () => {
-		if (!files.length) return;
 		setBusy(true);
-		setError(null);
 		setDone(null);
-		try {
-			const form = new FormData();
-			for (const file of files) form.append("file", file);
-			form.set("writingSample", String(sample));
-			const res = await fetch("/api/import", { method: "POST", body: form });
-			const data = (await res.json().catch(() => ({}))) as { imported?: Entry[]; failed?: { name: string; error: string }[]; error?: string };
-			if (data.error) throw new Error(data.error);
-			const imported = data.imported ?? [];
-			const failed = data.failed ?? [];
-			if (imported.length) {
-				setDone(
-					`Uploaded ${imported.length} file${imported.length === 1 ? "" : "s"}. Each is being added to your experience bank and reviewed in the background; the review appears on the document below.`,
-				);
-			}
-			if (failed.length) setError(failed.map((f) => f.error).join(" "));
-			setFiles([]);
-			if (inputRef.current) inputRef.current.value = "";
+		const count = await uploadEach(
+			items.map((i) => i.file),
+			send,
+			(file, item) => setItems((current) => current.flatMap((i) => (i.file !== file ? [i] : item ? [item] : []))),
+		);
+		if (count) {
+			setDone(
+				`Uploaded ${count} file${count === 1 ? "" : "s"}. Each is being added to your experience bank and reviewed in the background; the review appears on the document below.`,
+			);
 			await onImported();
-		} catch (err) {
-			setError(messageOf(err));
-		} finally {
-			setBusy(false);
 		}
+		setBusy(false);
 	};
 
 	return (
 		<Section
 			title="Upload essays and stories"
-			description="Past essays, personal statements, stories, a résumé (.docx, .pdf, .txt or .md, up to 20 at once). Each one is added to your experience bank and the graph, and the coach reviews it."
+			description="Past essays, personal statements, stories, a résumé (.docx, .pdf, .txt or .md, up to 20 MB each). Each one is added to your experience bank and the graph, and the coach reviews it."
 		>
 			<div
 				data-tour="upload"
@@ -357,7 +438,7 @@ function ImportSection({ onImported }: { onImported: () => Promise<void> }) {
 				onDrop={(e) => {
 					e.preventDefault();
 					setDragging(false);
-					setFiles((current) => [...current, ...Array.from(e.dataTransfer.files)]);
+					add(Array.from(e.dataTransfer.files));
 				}}
 				className={cx("rounded-md border border-dashed px-4 py-4", dragging ? "border-accent bg-accent-wash" : "border-rule-2 bg-paper")}
 			>
@@ -370,18 +451,39 @@ function ImportSection({ onImported }: { onImported: () => Promise<void> }) {
 						multiple
 						accept={ACCEPT}
 						className="hidden"
-						onChange={(e) => setFiles((current) => [...current, ...Array.from(e.target.files ?? [])])}
+						onChange={(e) => {
+							add(Array.from(e.target.files ?? []));
+							e.target.value = ""; // so the same file can be chosen again
+						}}
 					/>
 				</div>
-				{files.length > 0 && (
+				{items.length > 0 && (
 					<ul className="mt-3 grid gap-1 text-sm">
-						{files.map((f, i) => (
-							<li key={`${f.name}-${i}`} className="flex items-center gap-2">
-								<span className="truncate">{f.name}</span>
-								<span className="text-xs text-muted">{Math.max(1, Math.round(f.size / 1024))} KB</span>
-								<button type="button" className="text-xs text-muted underline" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}>
-									remove
-								</button>
+						{items.map((item, i) => (
+							<li key={`${item.file.name}-${i}`}>
+								<div className="flex items-center gap-2">
+									<span className="truncate">{item.file.name}</span>
+									<span className="text-xs whitespace-nowrap text-muted">{Math.max(1, Math.round(item.file.size / 1024)).toLocaleString()} KB</span>
+									{item.status === "uploading" ? (
+										<Badge tone="warn">Uploading…</Badge>
+									) : (
+										!busy && (
+											<button
+												type="button"
+												className="text-xs text-muted underline"
+												aria-label={`Remove ${item.file.name}`}
+												onClick={() => setItems((current) => current.filter((other) => other !== item))}
+											>
+												remove
+											</button>
+										)
+									)}
+								</div>
+								{item.status === "failed" && (
+									<p role="alert" className="text-xs text-error">
+										{item.error}
+									</p>
+								)}
 							</li>
 						))}
 					</ul>
@@ -391,86 +493,73 @@ function ImportSection({ onImported }: { onImported: () => Promise<void> }) {
 						<input type="checkbox" checked={sample} onChange={(e) => setSample(e.target.checked)} />
 						My own writing: use it to match my voice
 					</label>
-					<Button variant="primary" onClick={upload} busy={busy} disabled={!files.length} className="ml-auto">
-						Upload {files.length > 1 ? `${files.length} files` : ""}
+					<Button variant="primary" onClick={upload} busy={busy} disabled={!items.length} className="ml-auto">
+						{busy ? `Uploading, ${items.length} left` : `Upload ${items.length > 1 ? `${items.length} files` : ""}`}
 					</Button>
 				</div>
 			</div>
-			{error && <Notice className="mt-3">{error}</Notice>}
 			{done && <Notice tone="ok" className="mt-3">{done}</Notice>}
 		</Section>
 	);
 }
 
-const SOURCE_LABEL: Record<Entry["source"], string> = { dictation: "Dictated", typed: "Typed", interview: "Answer", import: "Imported", chat: "From essay chat" };
+const SOURCE_LABEL: Record<EntryView["source"], string> = { dictation: "Dictated", typed: "Typed", interview: "Answer", import: "Imported", chat: "From essay chat" };
 
 function EntryRow({
 	entry,
 	titles,
-	queued,
-	onSort,
-	onChanged,
+	onEntry,
+	onDeleted,
 }: {
-	entry: Entry;
+	entry: EntryView;
 	titles: Record<string, string>;
-	queued: boolean;
-	onSort: () => void;
-	onChanged: () => Promise<void>;
+	/** Shows a newer state of this note. */
+	onEntry: (entry: EntryView) => void;
+	onDeleted: (item: Deleted) => void;
 }) {
 	const [open, setOpen] = useState(false);
-	const [text, setText] = useState(entry.text);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-
-	useEffect(() => setText(entry.text), [entry.text]);
+	const editor = useRecordEdit(`note-edit-${entry.id}`, { text: entry.text }, "");
+	const text = editor.value.text;
+	const changedSince = editor.edit !== null && editor.edit.base.text !== entry.text;
 
 	const status = entry.extraction.status;
-	const working = queued || status === "running";
-	const edited = text.trim() !== entry.text;
+	const working = isSorting(entry);
+	const reviewing = isReviewing(entry);
 
-	const saveEdit = async () => {
+	const run = async (work: () => Promise<void>) => {
 		setBusy(true);
 		setError(null);
 		try {
-			await api(`/api/entries/${entry.id}`, { method: "PATCH", body: { text } });
-			await onChanged();
+			await work();
 		} catch (err) {
 			setError(messageOf(err));
 		} finally {
 			setBusy(false);
 		}
 	};
+	const post = (action: "extract" | "review" | "stop") =>
+		run(async () => onEntry((await api<{ entry: EntryView }>(`/api/entries/${entry.id}/${action}`, { method: "POST" })).entry));
 
-	const remove = async () => {
-		if (!window.confirm("Delete this note? Experiences already built from it stay in your bank.")) return;
-		setBusy(true);
-		try {
+	const saveEdit = () =>
+		run(async () => {
+			const submitted = { text };
+			const { entry: next } = await api<{ entry: EntryView }>(`/api/entries/${entry.id}`, { method: "PATCH", body: submitted });
+			onEntry(next);
+			editor.settle(submitted, { text: next.text }, "");
+		});
+
+	const remove = () => {
+		if (!window.confirm("Delete this note? Experiences already built from it stay in your bank. You can restore it from Settings for 30 days.")) return;
+		void run(async () => {
 			await api(`/api/entries/${entry.id}`, { method: "DELETE" });
-			await onChanged();
-		} catch (err) {
-			setError(messageOf(err));
-			setBusy(false);
-		}
+			onDeleted({ collection: "entries", id: entry.id, title: entry.title || truncate(entry.text, 60) });
+		});
 	};
 
-	const retryReview = async () => {
-		setError(null);
-		try {
-			await api(`/api/entries/${entry.id}/review`, { method: "POST" });
-			await onChanged();
-		} catch (err) {
-			setError(messageOf(err));
-		}
-	};
-
-	const toggleSample = async () => {
-		try {
-			await api(`/api/entries/${entry.id}`, { method: "PATCH", body: { writingSample: !entry.writingSample } });
-			await onChanged();
-		} catch (err) {
-			setError(messageOf(err));
-		}
-	};
+	const toggleSample = () =>
+		run(async () => onEntry((await api<{ entry: EntryView }>(`/api/entries/${entry.id}`, { method: "PATCH", body: { writingSample: !entry.writingSample } })).entry));
 
 	return (
 		<li className="px-3 py-2.5">
@@ -482,7 +571,8 @@ function EntryRow({
 						<Badge>{SOURCE_LABEL[entry.source]}</Badge>
 						{entry.writingSample && <Badge tone="accent">Voice sample</Badge>}
 						{entry.review?.status === "done" && <Badge tone="accent">Reviewed</Badge>}
-						{(entry.review?.status === "pending" || entry.review?.status === "running") && <Badge tone="warn">Reviewing…</Badge>}
+						{reviewing && <Badge tone="warn">Reviewing…</Badge>}
+						{editor.dirty && <Badge tone="warn">Unsaved changes</Badge>}
 						{entry.title && <span className="truncate">{entry.title}</span>}
 						<span className="ml-auto">
 							{working ? (
@@ -504,8 +594,15 @@ function EntryRow({
 			</button>
 			{open && (
 				<div className="mt-2 pl-6">
-					<TextArea value={text} onChange={(e) => setText(e.target.value)} rows={Math.min(16, Math.max(4, Math.ceil(text.length / 90)))} />
+					<TextArea aria-label="Note text" value={text} onChange={(e) => editor.update(() => ({ text: e.target.value }))} rows={Math.min(16, Math.max(4, Math.ceil(text.length / 90)))} />
+					{changedSince && (
+						<Notice tone="warn" className="mt-2">
+							This note was changed somewhere else since you started editing. Saving replaces that version, which now reads:
+							<span className="mt-1 block whitespace-pre-wrap text-ink">{entry.text}</span>
+						</Notice>
+					)}
 					{status === "failed" && entry.extraction.error && <Notice className="mt-2">{entry.extraction.error}</Notice>}
+					{status === "done" && entry.extraction.warning && <Notice tone="warn" className="mt-2">{entry.extraction.warning}</Notice>}
 					{status === "done" && entry.extraction.experienceIds.length > 0 && (
 						<p className="mt-2 text-xs text-muted">
 							Sorted into:{" "}
@@ -519,21 +616,32 @@ function EntryRow({
 							))}
 						</p>
 					)}
-					{entry.review && <ReviewView entry={entry} onRetry={retryReview} />}
+					{entry.review && <ReviewView entry={entry} onRetry={() => void post("review")} />}
 					{error && <Notice className="mt-2">{error}</Notice>}
 					<div className="mt-2 flex flex-wrap gap-2">
-						{edited && (
-							<Button size="sm" variant="primary" onClick={saveEdit} busy={busy}>
-								Save changes
+						{editor.dirty && (
+							<>
+								<Button size="sm" variant="primary" onClick={saveEdit} busy={busy} disabled={!text.trim()}>
+									Save changes
+								</Button>
+								<Button size="sm" variant="ghost" onClick={() => window.confirm("Discard your changes to this note?") && editor.discard()} disabled={busy}>
+									Discard changes
+								</Button>
+							</>
+						)}
+						{working || reviewing ? (
+							<Button size="sm" onClick={() => post("stop")} disabled={busy}>
+								{working ? "Stop sorting" : "Stop the review"}
+							</Button>
+						) : (
+							<Button size="sm" onClick={() => post("extract")} disabled={busy || editor.dirty}>
+								{status === "done" ? "Sort again" : "Sort now"}
 							</Button>
 						)}
-						<Button size="sm" onClick={onSort} disabled={working || edited}>
-							{status === "done" ? "Sort again" : "Sort now"}
-						</Button>
-						<Button size="sm" variant="ghost" onClick={toggleSample}>
+						<Button size="sm" variant="ghost" onClick={toggleSample} disabled={busy}>
 							{entry.writingSample ? "Not a voice sample" : "Use as voice sample"}
 						</Button>
-						<Button size="sm" variant="danger" onClick={remove} disabled={working || busy} className="ml-auto">
+						<Button size="sm" variant="danger" onClick={remove} disabled={busy} className="ml-auto">
 							Delete
 						</Button>
 					</div>
@@ -543,7 +651,7 @@ function EntryRow({
 	);
 }
 
-function ReviewView({ entry, onRetry }: { entry: Entry; onRetry: () => void }) {
+function ReviewView({ entry, onRetry }: { entry: EntryView; onRetry: () => void }) {
 	const review = entry.review!;
 	if (review.status === "pending" || review.status === "running") return <p className="mt-2 text-xs text-muted">The coach is reviewing this document…</p>;
 	if (review.status === "failed") {
@@ -576,6 +684,7 @@ function ReviewView({ entry, onRetry }: { entry: Entry; onRetry: () => void }) {
 					Review again
 				</button>
 			</div>
+			{review.warning && <Notice tone="warn">{review.warning}</Notice>}
 			<p>{review.summary}</p>
 			<div className="grid gap-3 sm:grid-cols-2">
 				{list("What works", review.strengths)}

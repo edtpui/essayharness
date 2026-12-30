@@ -72,23 +72,55 @@ export const ExperienceInputSchema = z.object({
 });
 export type ExperienceInput = z.infer<typeof ExperienceInputSchema>;
 
+/** Saving an edit. With baseUpdatedAt (the updatedAt the editor was opened
+ *  with), the save is refused when the experience has changed since. */
+export const ExperienceUpdateSchema = ExperienceInputSchema.extend({ baseUpdatedAt: z.string().optional() });
+
 export const ENTRY_SOURCES = ["dictation", "typed", "interview", "import", "chat"] as const;
 export type EntrySource = (typeof ENTRY_SOURCES)[number];
 
 export const ExtractionSchema = z.object({
 	status: z.enum(["pending", "running", "done", "failed"]),
 	error: z.string().default(""),
+	/** Sorted, but something may have limited the result, such as a small context size. */
+	warning: z.string().default(""),
 	experienceIds: z.array(z.string()).default([]),
 	at: z.string().default(""),
 	model: z.string().default(""),
 });
 export type Extraction = z.infer<typeof ExtractionSchema>;
 
+export const CONTRIBUTION_FIELDS = [
+	"title",
+	"timeframe",
+	"role",
+	"summary",
+	"details",
+	"actions",
+	"outcomes",
+	"reflections",
+	"skills",
+	"people",
+	"quotes",
+] as const;
+
+/** Wording in an experience that a note supplied, so sorting the corrected
+ *  note again can replace that wording and nothing else. */
+export const ContributionSchema = z.object({
+	experienceId: z.string(),
+	field: z.enum(CONTRIBUTION_FIELDS),
+	text: z.string(),
+	/** False when the experience already said it: the note agrees with that wording but did not add it. */
+	added: z.boolean().default(true),
+});
+export type Contribution = z.infer<typeof ContributionSchema>;
+
 export const DOCUMENT_KINDS = ["essay", "story", "resume", "notes", "other"] as const;
 
 export const ReviewSchema = z.object({
 	status: z.enum(["pending", "running", "done", "failed"]),
 	error: z.string().default(""),
+	warning: z.string().default(""),
 	kind: z.enum(DOCUMENT_KINDS).default("other"),
 	summary: z.string().default(""),
 	strengths: z.array(z.string()).default([]),
@@ -115,10 +147,15 @@ export const EntrySchema = z.object({
 	/** The applicant's own finished writing, used as a voice reference when drafting. */
 	writingSample: z.boolean().default(false),
 	extraction: ExtractionSchema,
+	contributions: z.array(ContributionSchema).default([]),
 	/** For uploaded documents: the coach's review of the piece. */
 	review: ReviewSchema.nullable().default(null),
 });
 export type Entry = z.infer<typeof EntrySchema>;
+
+/** A note as the API returns it. `queued` means it is waiting its turn to be
+ *  sorted; that is known only to the running server, so it is never stored. */
+export type EntryView = Entry & { queued: boolean };
 
 export const ProfileSchema = z.object({
 	name: z.string().default(""),
@@ -153,6 +190,8 @@ export const BankExportSchema = z.object({
 	profile: ProfileSchema.nullable().default(null),
 	entries: z.array(EntrySchema).max(10_000).default([]),
 	experiences: z.array(ExperienceSchema).max(10_000).default([]),
+	/** Record files that could not be read, so are missing from this file. */
+	unreadable: z.array(z.string()).default([]),
 });
 export type BankExport = z.infer<typeof BankExportSchema>;
 
@@ -162,6 +201,50 @@ export interface BankImportResult {
 	experiencesAdded: number;
 	experiencesSkipped: number;
 	profileImported: boolean;
+}
+
+/* ---------- full backup ---------- */
+
+/** Everything except API keys. Records are checked one by one on restore, so
+ *  a single damaged item cannot block the rest. */
+export const BackupSchema = z.object({
+	app: z.literal("essayharness"),
+	kind: z.literal("backup"),
+	version: z.literal(1),
+	exportedAt: z.string().default(""),
+	profile: z.unknown().default(null),
+	interview: z.unknown().default(null),
+	settings: z.unknown().default(null),
+	entries: z.array(z.unknown()).default([]),
+	experiences: z.array(z.unknown()).default([]),
+	essays: z.array(z.unknown()).default([]),
+	/** Record files that could not be read, so are missing from this file. */
+	unreadable: z.array(z.string()).default([]),
+});
+export type Backup = z.infer<typeof BackupSchema>;
+
+export interface RestoreCount {
+	added: number;
+	/** Already here, so left as they are. */
+	skipped: number;
+	/** Not readable as this kind of record. */
+	invalid: number;
+}
+
+export interface RestoreResult {
+	entries: RestoreCount;
+	experiences: RestoreCount;
+	essays: RestoreCount;
+	interviewQuestionsAdded: number;
+	profileRestored: boolean;
+	settingsRestored: boolean;
+}
+
+export interface TrashItem {
+	collection: "entries" | "experiences" | "essays";
+	id: string;
+	title: string;
+	deletedAt: string;
 }
 
 export const LimitSchema = z.object({
@@ -190,6 +273,10 @@ export const PlanSchema = z.object({
 	angles: z.array(AngleSchema),
 	recommendedAngle: z.number().int(),
 	ready: z.boolean(),
+	/** The question's wording changed after this plan was made; drafts don't follow it. */
+	stale: z.boolean().default(false),
+	/** Something the applicant should know about how this was made, or "". */
+	warning: z.string().default(""),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 
@@ -216,11 +303,16 @@ export const VersionSchema = z.object({
 	model: z.string().default(""),
 	instruction: z.string().default(""),
 	angle: z.string().default(""),
+	/** Experiences the applicant asked for beyond the angle's; later revisions keep them in view. */
+	experienceIds: z.array(z.string()).default([]),
+	/** Something the applicant should know about this version, or "". */
+	warning: z.string().default(""),
 });
 export type Version = z.infer<typeof VersionSchema>;
 
 export const AUDIT_PROBLEMS = ["unsupported", "embellished", "contradiction"] as const;
 export const AuditIssueSchema = z.object({
+	/** The passage in the draft, or "" when the checker did not quote one. */
 	excerpt: z.string(),
 	problem: z.enum(AUDIT_PROBLEMS),
 	explanation: z.string(),
@@ -234,6 +326,8 @@ export const AuditSchema = z.object({
 	model: z.string(),
 	summary: z.string(),
 	issues: z.array(AuditIssueSchema),
+	/** Something the applicant should know about how this was checked, or "". */
+	warning: z.string().default(""),
 });
 export type Audit = z.infer<typeof AuditSchema>;
 
@@ -247,11 +341,14 @@ export const ChatMessageSchema = z.object({
 	text: z.string(),
 	/** User message saved into the bank as a note. */
 	entryId: z.string().nullable().default(null),
+	/** That note was deleted since, so the applicant has withdrawn what the message says. */
+	noteDeleted: z.boolean().default(false),
 	/** The application question this message belongs to, when the essay has several. */
 	partId: z.string().nullable().default(null),
 	/** Assistant message: the work it did and what that produced. */
 	action: z.enum(CHAT_ACTIONS).default("none"),
 	versionId: z.string().nullable().default(null),
+	/** Why the turn failed: on the applicant's message when there was no reply, on the reply when its action failed. */
 	error: z.string().default(""),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
@@ -310,6 +407,8 @@ export const EssayBriefInputSchema = z.object({
 	criteria: z.string().max(10000),
 	criteriaResearch: z.boolean().default(false),
 	notes: z.string().max(10000),
+	/** Questions the applicant agreed to delete along with their plan, answers and drafts. */
+	removePartIds: z.array(z.string()).max(50).optional(),
 });
 export type EssayBriefInput = z.infer<typeof EssayBriefInputSchema>;
 
@@ -345,6 +444,8 @@ export const SettingsSchema = z.object({
 	extractionModel: ModelRefSchema.nullable().default(null),
 	customBaseUrl: z.string().default("http://localhost:11434/v1"),
 	customName: z.string().default("Local model"),
+	/** The custom endpoint's context size in tokens; null when unknown, and then nothing is cut to fit. */
+	contextTokens: z.number().int().min(1024).max(10_000_000).nullable().default(null),
 	dictationLanguage: z.string().default("en"),
 	/** How dictation is transcribed: on this computer with Whisper, or by Deepgram's cloud service. */
 	dictationEngine: z.enum(["deepgram", "whisper"]).default("whisper"),
@@ -362,6 +463,7 @@ export const SettingsInputSchema = z.object({
 		.max(500)
 		.refine((v) => v === "" || /^https?:\/\/\S+$/i.test(v), "Base URL must start with http:// or https://"),
 	customName: z.string().trim().max(100),
+	contextTokens: z.number().int().min(1024).max(10_000_000).nullable().optional(),
 	dictationLanguage: z.string().trim().min(2).max(20),
 	dictationEngine: z.enum(["deepgram", "whisper"]),
 	maxQuestions: z.number().int().min(1).max(12).nullable(),
@@ -389,6 +491,8 @@ export interface SettingsView {
 	whisper: WhisperStatus;
 	/** True for a first-time user: offer the guided tour. */
 	offerTour: boolean;
+	/** Problems with stored files that the person should know about, ready to show. */
+	notices: string[];
 }
 
 export const USAGE_TASKS = ["extract", "plan", "interview", "draft", "revise", "tighten", "audit", "chat", "review", "test"] as const;

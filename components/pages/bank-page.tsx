@@ -2,12 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { api, messageOf } from "@/lib/api";
-import { CATEGORIES, CATEGORY_LABELS, type BankImportResult, type Category, type Entry, type Experience, type ExperienceInput, type Profile } from "@/lib/types";
-import { formatDate, formatDateTime, normalizeForMatch } from "@/lib/text";
-import { DictationField } from "../dictation";
+import { ApiError, api, messageOf } from "@/lib/api";
+import { drafts, mergeEdits, type Fields } from "@/lib/drafts";
+import { FORM_LABELS, LIST_FIELDS, toForm, toInput, type ExperienceForm } from "@/lib/experience-form";
+import { unreadableText } from "@/lib/notes";
+import { CATEGORIES, CATEGORY_LABELS, type BankImportResult, type Category, type Entry, type Experience, type Profile } from "@/lib/types";
+import { appendText, formatDate, formatDateTime, normalizeForMatch } from "@/lib/text";
+import { DictationField, type DictationControl } from "../dictation";
 import { ChevronIcon } from "../icons";
 import { Badge, Button, EmptyState, Field, Notice, PageHeader, Section, Select, TextArea, TextInput, cx } from "../ui";
+import { UndoDelete, type Deleted } from "../undo-delete";
+import { useRecordEdit, useStoredDraft, type RecordEditor } from "../use-local-draft";
+
+const NEW_KEY = "experience-new";
+const editKey = (id: string) => `experience-edit-${id}`;
 
 export function BankPage() {
 	const [list, setList] = useState<Experience[] | null>(null);
@@ -19,11 +27,15 @@ export function BankPage() {
 	const [importing, setImporting] = useState(false);
 	const [importNote, setImportNote] = useState<string | null>(null);
 	const [bankVersion, setBankVersion] = useState(0);
+	const [unreadable, setUnreadable] = useState<string[]>([]);
+	const [deleted, setDeleted] = useState<Deleted | null>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 
 	const load = useCallback(async () => {
 		try {
-			setList((await api<{ experiences: Experience[] }>("/api/experiences")).experiences);
+			const data = await api<{ experiences: Experience[]; unreadable: string[] }>("/api/experiences");
+			setList(data.experiences);
+			setUnreadable(data.unreadable);
 			setError(null);
 		} catch (err) {
 			setError(messageOf(err));
@@ -65,11 +77,16 @@ export function BankPage() {
 		void load();
 		const hash = window.location.hash.slice(1);
 		if (hash.startsWith("exp_")) setOpenId(hash);
+		// An experience left half written is still there to finish.
+		if (drafts.get(NEW_KEY)) setCreating(true);
 	}, [load]);
 
+	const loaded = list !== null;
 	useEffect(() => {
-		if (openId && list) document.getElementById(openId)?.scrollIntoView({ block: "start" });
-	}, [openId, list]);
+		if (openId && loaded) document.getElementById(openId)?.scrollIntoView({ block: "start" });
+	}, [openId, loaded]);
+
+	const showExperience = useCallback((saved: Experience) => setList((current) => current?.map((e) => (e.id === saved.id ? saved : e)) ?? null), []);
 
 	const counts = useMemo(() => {
 		const c: Partial<Record<Category, number>> = {};
@@ -124,15 +141,20 @@ export function BankPage() {
 			<ProfileSection key={bankVersion} />
 
 			{error && <Notice className="mb-4">{error}</Notice>}
+			{unreadable.length > 0 && (
+				<Notice tone="warn" className="mb-4">
+					{unreadableText(unreadable)}
+				</Notice>
+			)}
 			{importNote && <p className="mb-4 text-sm text-success">{importNote}</p>}
 
 			{creating && (
 				<div className="mb-6 panel p-4">
 					<h2 className="mb-3 text-md font-semibold">New experience</h2>
 					<ExperienceEditor
-						onSaved={async () => {
+						onSaved={() => {
 							setCreating(false);
-							await load();
+							void load();
 						}}
 						onCancel={() => setCreating(false)}
 					/>
@@ -147,6 +169,17 @@ export function BankPage() {
 					))}
 				</div>
 				<TextInput placeholder="Search titles, details, skills, people…" value={query} onChange={(e) => setQuery(e.target.value)} className="mb-3 max-w-md" />
+				{deleted && (
+					<UndoDelete
+						key={deleted.id}
+						item={deleted}
+						className="mb-3"
+						onDone={(restored) => {
+							setDeleted(null);
+							if (restored) void load();
+						}}
+					/>
+				)}
 				{list === null ? (
 					<p className="text-sm text-muted">Loading…</p>
 				) : list.length === 0 ? (
@@ -158,7 +191,17 @@ export function BankPage() {
 				) : (
 					<ul className="divide-y divide-rule panel">
 						{visible.map((exp) => (
-							<ExperienceRow key={exp.id} experience={exp} open={openId === exp.id} onToggle={() => setOpenId((id) => (id === exp.id ? null : exp.id))} onChanged={load} />
+							<ExperienceRow
+								key={exp.id}
+								experience={exp}
+								open={openId === exp.id}
+								onToggle={() => setOpenId((id) => (id === exp.id ? null : exp.id))}
+								onSaved={showExperience}
+								onDeleted={(item) => {
+									setDeleted(item);
+									void load();
+								}}
+							/>
 						))}
 					</ul>
 				)}
@@ -172,18 +215,33 @@ function CategoryChip({ active, onClick, label, count }: { active: boolean; onCl
 		<button
 			type="button"
 			onClick={onClick}
+			aria-pressed={active}
 			className={cx(
-				"inline-flex min-h-8 items-center rounded-(--radius-input) border px-2.5 text-sm",
+				"inline-flex min-h-8 items-center gap-1.5 rounded-(--radius-input) border px-2.5 text-sm",
 				active ? "border-accent bg-accent-wash text-accent" : "border-rule bg-paper text-muted hover:text-ink",
 				count === 0 && !active && "opacity-60",
 			)}
 		>
-			{label} <span className="tabular-nums">{count}</span>
+			{label}
+			<span className="tabular-nums">{count}</span>
 		</button>
 	);
 }
 
-function ExperienceRow({ experience, open, onToggle, onChanged }: { experience: Experience; open: boolean; onToggle: () => void; onChanged: () => Promise<void> }) {
+function ExperienceRow({
+	experience,
+	open,
+	onToggle,
+	onSaved,
+	onDeleted,
+}: {
+	experience: Experience;
+	open: boolean;
+	onToggle: () => void;
+	onSaved: (experience: Experience) => void;
+	onDeleted: (item: Deleted) => void;
+}) {
+	const unsaved = useStoredDraft(editKey(experience.id)) !== null;
 	return (
 		<li id={experience.id} className="scroll-mt-6">
 			<button type="button" onClick={onToggle} className="flex w-full items-start gap-2 px-3 py-2.5 text-left hover:bg-paper-2" aria-expanded={open}>
@@ -193,6 +251,7 @@ function ExperienceRow({ experience, open, onToggle, onChanged }: { experience: 
 						<span className="text-sm font-medium">{experience.title}</span>
 						<Badge>{CATEGORY_LABELS[experience.category]}</Badge>
 						{experience.timeframe && <span className="text-xs text-muted">{experience.timeframe}</span>}
+						{unsaved && <Badge tone="warn">Unsaved changes</Badge>}
 					</div>
 					{experience.summary && <p className={cx("mt-0.5 text-sm text-muted", !open && "line-clamp-2")}>{experience.summary}</p>}
 				</div>
@@ -200,7 +259,7 @@ function ExperienceRow({ experience, open, onToggle, onChanged }: { experience: 
 			</button>
 			{open && (
 				<div className="border-t border-rule px-3 py-3 pl-9">
-					<ExperienceEditor experience={experience} onSaved={onChanged} />
+					<ExperienceEditor experience={experience} onSaved={onSaved} onDeleted={onDeleted} />
 					<Sources experienceId={experience.id} count={experience.sourceEntryIds.length} />
 				</div>
 			)}
@@ -208,70 +267,125 @@ function ExperienceRow({ experience, open, onToggle, onChanged }: { experience: 
 	);
 }
 
-const toInput = (e?: Experience): ExperienceInput => ({
-	title: e?.title ?? "",
-	category: e?.category ?? "other",
-	timeframe: e?.timeframe ?? "",
-	summary: e?.summary ?? "",
-	role: e?.role ?? "",
-	details: e?.details ?? "",
-	actions: e?.actions ?? "",
-	outcomes: e?.outcomes ?? "",
-	reflections: e?.reflections ?? "",
-	skills: e?.skills ?? [],
-	people: e?.people ?? [],
-	quotes: e?.quotes ?? [],
-});
-
-function lines(text: string): string[] {
-	return text.split("\n").map((l) => l.trim()).filter(Boolean);
+/** Shown when a record changed while it was being edited. Saving waits until
+ *  the person has chosen, and neither side is dropped without saying so. */
+function EditConflict<T extends Fields>({
+	editor,
+	theirs,
+	version,
+	labels,
+	lists,
+	onResolved,
+}: {
+	editor: RecordEditor<T>;
+	theirs: T;
+	version: string;
+	labels: Record<keyof T, string>;
+	lists?: Partial<Record<keyof T, string>>;
+	onResolved: () => void;
+}) {
+	const { value, conflicts } = mergeEdits(editor.edit!.base, editor.value, theirs, lists);
+	return (
+		<Notice tone="warn">
+			<p>This changed while you were editing, for example because a note was sorted into it. Your edits are still here and not saved yet.</p>
+			{conflicts.length > 0 && (
+				<>
+					<p className="mt-2">You both changed the fields below. Combining keeps your wording; copy anything you need from the newer version first:</p>
+					<dl className="mt-1 grid gap-1 text-ink">
+						{conflicts.map((key) => (
+							<div key={String(key)}>
+								<dt className="font-medium">{labels[key]}</dt>
+								<dd className="m-0 whitespace-pre-wrap">{theirs[key] || "(empty)"}</dd>
+							</div>
+						))}
+					</dl>
+				</>
+			)}
+			<div className="mt-2 flex flex-wrap gap-2">
+				<Button
+					size="sm"
+					onClick={() => {
+						editor.replace({ version, base: theirs, value });
+						onResolved();
+					}}
+				>
+					Combine with my edits
+				</Button>
+				<Button
+					size="sm"
+					variant="ghost"
+					onClick={() => {
+						if (!window.confirm("Discard your edits and load the newer version?")) return;
+						editor.discard();
+						onResolved();
+					}}
+				>
+					Discard my edits
+				</Button>
+			</div>
+		</Notice>
+	);
 }
 
-function ExperienceEditor({ experience, onSaved, onCancel }: { experience?: Experience; onSaved: () => Promise<void>; onCancel?: () => void }) {
-	const [form, setForm] = useState<ExperienceInput>(() => toInput(experience));
-	const [skills, setSkills] = useState(() => (experience?.skills ?? []).join(", "));
-	const [people, setPeople] = useState(() => (experience?.people ?? []).join("\n"));
-	const [quotes, setQuotes] = useState(() => (experience?.quotes ?? []).join("\n"));
+function ExperienceEditor({
+	experience,
+	onSaved,
+	onDeleted,
+	onCancel,
+}: {
+	experience?: Experience;
+	onSaved: (experience: Experience) => void;
+	onDeleted?: (item: Deleted) => void;
+	onCancel?: () => void;
+}) {
+	const editor = useRecordEdit<ExperienceForm>(experience ? editKey(experience.id) : NEW_KEY, toForm(experience), experience?.updatedAt ?? "");
+	const form = editor.value;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState(false);
 
-	const set = <K extends keyof ExperienceInput>(key: K, value: ExperienceInput[K]) => {
+	const set = (key: keyof ExperienceForm, value: string) => {
 		setSaved(false);
-		setForm((f) => ({ ...f, [key]: value }));
+		editor.update((f) => ({ ...f, [key]: value }));
 	};
 
 	const save = async () => {
 		setBusy(true);
 		setError(null);
-		const body: ExperienceInput = {
-			...form,
-			skills: skills.split(",").map((s) => s.trim()).filter(Boolean),
-			people: lines(people),
-			quotes: lines(quotes),
-		};
 		try {
-			if (experience) await api(`/api/experiences/${experience.id}`, { method: "PUT", body });
-			else await api("/api/experiences", { body });
+			const body = toInput(form, experience);
+			const { experience: next } = experience
+				? await api<{ experience: Experience }>(`/api/experiences/${experience.id}`, { method: "PUT", body: { ...body, baseUpdatedAt: editor.edit?.version ?? experience.updatedAt } })
+				: await api<{ experience: Experience }>("/api/experiences", { body });
+			onSaved(next);
+			if (experience) editor.settle(form, toForm(next), next.updatedAt);
+			else editor.discard();
 			setSaved(true);
-			await onSaved();
 		} catch (err) {
-			setError(messageOf(err));
+			// Showing the newer record is what makes the edit stale, and that brings up the choice below.
+			if (err instanceof ApiError && err.kind === "stale" && err.current) onSaved(err.current as Experience);
+			else setError(messageOf(err));
 		} finally {
 			setBusy(false);
 		}
 	};
 
 	const remove = async () => {
-		if (!experience || !window.confirm(`Delete "${experience.title}" from your bank? Its notes stay in Capture.`)) return;
+		if (!experience || !window.confirm(`Delete "${experience.title}" from your bank? Its notes stay in Capture. You can restore it from Settings for 30 days.`)) return;
 		setBusy(true);
 		try {
 			await api(`/api/experiences/${experience.id}`, { method: "DELETE" });
-			await onSaved();
+			onDeleted?.({ collection: "experiences", id: experience.id, title: experience.title });
 		} catch (err) {
 			setError(messageOf(err));
 			setBusy(false);
 		}
+	};
+
+	const cancel = () => {
+		if (editor.dirty && !window.confirm("Discard this new experience?")) return;
+		editor.discard();
+		onCancel?.();
 	};
 
 	const area = (key: "summary" | "details" | "actions" | "outcomes" | "reflections", label: string, rows: number, hint?: string) => (
@@ -287,7 +401,7 @@ function ExperienceEditor({ experience, onSaved, onCancel }: { experience?: Expe
 					<TextInput id={`${experience?.id ?? "new"}-title`} value={form.title} onChange={(e) => set("title", e.target.value)} />
 				</Field>
 				<Field label="Category">
-					<Select value={form.category} onChange={(e) => set("category", e.target.value as Category)}>
+					<Select value={form.category} onChange={(e) => set("category", e.target.value)}>
 						{CATEGORIES.map((c) => (
 							<option key={c} value={c}>
 								{CATEGORY_LABELS[c]}
@@ -311,26 +425,38 @@ function ExperienceEditor({ experience, onSaved, onCancel }: { experience?: Expe
 			{area("reflections", "Reflections", 3, "Why it mattered, what you learned or changed")}
 			<div className="grid gap-3 sm:grid-cols-3">
 				<Field label="Shows" hint="Comma-separated">
-					<TextInput value={skills} onChange={(e) => (setSaved(false), setSkills(e.target.value))} />
+					<TextInput value={form.skills} onChange={(e) => set("skills", e.target.value)} />
 				</Field>
 				<Field label="People" hint="One per line">
-					<TextArea rows={3} value={people} onChange={(e) => (setSaved(false), setPeople(e.target.value))} />
+					<TextArea rows={3} value={form.people} onChange={(e) => set("people", e.target.value)} />
 				</Field>
 				<Field label="In your words" hint="One quote per line">
-					<TextArea rows={3} value={quotes} onChange={(e) => (setSaved(false), setQuotes(e.target.value))} />
+					<TextArea rows={3} value={form.quotes} onChange={(e) => set("quotes", e.target.value)} />
 				</Field>
 			</div>
 			{error && <Notice>{error}</Notice>}
+			{editor.stale && experience && (
+				<EditConflict editor={editor} theirs={toForm(experience)} version={experience.updatedAt} labels={FORM_LABELS} lists={LIST_FIELDS} onResolved={() => setError(null)} />
+			)}
 			<div className="flex flex-wrap items-center gap-2">
-				<Button variant="primary" onClick={save} busy={busy}>
+				<Button variant="primary" onClick={save} busy={busy} disabled={editor.stale}>
 					{experience ? "Save changes" : "Add to bank"}
 				</Button>
 				{onCancel && (
-					<Button variant="ghost" onClick={onCancel}>
+					<Button variant="ghost" onClick={cancel}>
 						Cancel
 					</Button>
 				)}
-				{saved && <span className="text-xs text-success">Saved</span>}
+				{experience && editor.dirty && !editor.stale && (
+					<Button variant="ghost" onClick={() => window.confirm("Discard your changes to this experience?") && editor.discard()} disabled={busy}>
+						Discard changes
+					</Button>
+				)}
+				{saved && !editor.dirty && (
+					<span role="status" className="text-xs text-success">
+						Saved
+					</span>
+				)}
 				{experience && (
 					<Button variant="danger" onClick={remove} disabled={busy} className="ml-auto">
 						Delete
@@ -378,35 +504,56 @@ function Sources({ experienceId, count }: { experienceId: string; count: number 
 	);
 }
 
+type ProfileForm = Record<keyof Omit<Profile, "updatedAt">, string>;
+
+const PROFILE_LABELS: ProfileForm = { name: "Name", education: "Education", field: "Intended field of study", goals: "Goals", location: "Where you live", other: "Other facts" };
+
+const profileForm = ({ updatedAt: _ignored, ...form }: Profile): ProfileForm => form;
+
 function ProfileSection() {
-	const [profile, setProfile] = useState<Profile | null>(null);
+	const [stored, setStored] = useState<Profile | null>(null);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		api<{ profile: Profile }>("/api/profile")
+			.then((r) => setStored(r.profile))
+			.catch((err) => setError(messageOf(err)));
+	}, []);
+
+	if (!stored) return error ? <Notice className="mb-6">{error}</Notice> : null;
+	return <ProfileEditor stored={stored} onSaved={setStored} />;
+}
+
+function ProfileEditor({ stored, onSaved }: { stored: Profile; onSaved: (profile: Profile) => void }) {
+	const editor = useRecordEdit<ProfileForm>("profile-edit", profileForm(stored), stored.updatedAt);
+	const profile = editor.value;
+	const goalsMic = useRef<DictationControl>(null);
+	const otherMic = useRef<DictationControl>(null);
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState(false);
 
-	useEffect(() => {
-		api<{ profile: Profile }>("/api/profile")
-			.then((r) => {
-				setProfile(r.profile);
-				setOpen(false);
-			})
-			.catch((err) => setError(messageOf(err)));
-	}, []);
-
-	if (!profile) return error ? <Notice className="mb-6">{error}</Notice> : null;
-
-	const set = (key: keyof Omit<Profile, "updatedAt">, value: string) => {
+	const set = (key: keyof ProfileForm, value: string) => {
 		setSaved(false);
-		setProfile((p) => (p ? { ...p, [key]: value } : p));
+		editor.update((p) => ({ ...p, [key]: value }));
+	};
+	const addPhrase = (key: keyof ProfileForm, phrase: string) => {
+		setSaved(false);
+		editor.update((p) => ({ ...p, [key]: appendText(p[key], phrase) }));
 	};
 
 	const save = async () => {
 		setBusy(true);
 		setError(null);
 		try {
-			const { updatedAt: _ignored, ...body } = profile;
-			setProfile((await api<{ profile: Profile }>("/api/profile", { method: "PUT", body })).profile);
+			const goals = await goalsMic.current?.finish();
+			const other = await otherMic.current?.finish();
+			if (goalsMic.current?.failed || otherMic.current?.failed) throw new Error("Part of your recording has not been transcribed yet. Choose Try again or Discard it under the box, then save.");
+			const submitted = { ...profile, goals: goals ?? profile.goals, other: other ?? profile.other };
+			const { profile: next } = await api<{ profile: Profile }>("/api/profile", { method: "PUT", body: submitted });
+			onSaved(next);
+			editor.settle(submitted, profileForm(next), next.updatedAt);
 			setSaved(true);
 		} catch (err) {
 			setError(messageOf(err));
@@ -425,6 +572,7 @@ function ProfileSection() {
 				<span className="text-xs text-muted">
 					{filled ? `${[profile.name, profile.education, profile.field].filter(Boolean).join(", ")}` : "Basic facts every essay can use"}
 				</span>
+				{editor.dirty && <Badge tone="warn">Unsaved changes</Badge>}
 			</button>
 			{open && (
 				<div className="grid gap-3 border-t border-rule px-4 py-4">
@@ -443,17 +591,27 @@ function ProfileSection() {
 						</Field>
 					</div>
 					<Field label="Goals" hint="Career and life goals, in your own words">
-						<DictationField value={profile.goals} onChange={(v) => set("goals", v)} rows={2} micSize="sm" />
+						<DictationField value={profile.goals} onChange={(v) => set("goals", v)} onPhrase={(p) => addPhrase("goals", p)} queueKey="profile-goals" controlRef={goalsMic} rows={2} micSize="sm" />
 					</Field>
 					<Field label="Other facts" hint="Anything an essay may need: first-generation student, languages, citizenship, family situation…">
-						<DictationField value={profile.other} onChange={(v) => set("other", v)} rows={3} micSize="sm" />
+						<DictationField value={profile.other} onChange={(v) => set("other", v)} onPhrase={(p) => addPhrase("other", p)} queueKey="profile-other" controlRef={otherMic} rows={3} micSize="sm" />
 					</Field>
 					{error && <Notice>{error}</Notice>}
+					{editor.stale && <EditConflict editor={editor} theirs={profileForm(stored)} version={stored.updatedAt} labels={PROFILE_LABELS} onResolved={() => setError(null)} />}
 					<div className="flex items-center gap-2">
-						<Button variant="primary" onClick={save} busy={busy}>
+						<Button variant="primary" onClick={save} busy={busy} disabled={editor.stale}>
 							Save
 						</Button>
-						{saved && <span className="text-xs text-success">Saved</span>}
+						{editor.dirty && !editor.stale && (
+							<Button variant="ghost" onClick={() => window.confirm("Discard your changes?") && editor.discard()} disabled={busy}>
+								Discard changes
+							</Button>
+						)}
+						{saved && !editor.dirty && (
+							<span role="status" className="text-xs text-success">
+								Saved
+							</span>
+						)}
 					</div>
 				</div>
 			)}

@@ -6,8 +6,8 @@ import { handler, json, readBody } from "@/server/http";
 export const dynamic = "force-dynamic";
 
 export const GET = handler(async () => {
-	const list = (await experiences.list()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	return json({ experiences: list });
+	const { items, unreadable } = await experiences.listAll();
+	return json({ experiences: items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unreadable });
 });
 
 export const POST = handler(async (req: Request) => {

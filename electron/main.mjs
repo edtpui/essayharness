@@ -18,15 +18,22 @@
 // server.js and finds them there with no environment help.
 
 import { app, BrowserWindow, dialog, shell, utilityProcess } from "electron";
+import { randomBytes } from "node:crypto";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkAction, portBusyMessage, waitForFreePort, waitForOwnServer } from "./helpers.mjs";
 
 const HOST = "127.0.0.1";
 const PORT = 3400;
 const HOME_URL = `http://${HOST}:${PORT}/`;
 
+// Proves that the server answering on the port is the one started below.
+const INSTANCE_TOKEN = randomBytes(16).toString("hex");
+
 let serverProcess = null;
+let serverReady = false;
 let mainWindow = null;
 let quitting = false;
 
@@ -51,6 +58,7 @@ function startServer() {
 		// tell the user when an update is out (Settings, and a notice at
 		// the top of the app).
 		SE_APP_VERSION: app.getVersion(),
+		SE_INSTANCE_TOKEN: INSTANCE_TOKEN,
 	};
 	if (app.isPackaged) {
 		// The local dictation engine ships as resources/whisper. It is a
@@ -66,7 +74,8 @@ function startServer() {
 	});
 	serverProcess.on("exit", (code) => {
 		serverProcess = null;
-		if (!quitting && code !== 0) {
+		// While starting, waitForOwnServer notices the exit and explains it.
+		if (!quitting && serverReady && code !== 0) {
 			dialog.showErrorBox(
 				"EssayHarness",
 				`The local server stopped unexpectedly (exit code ${code}).`,
@@ -76,24 +85,70 @@ function startServer() {
 	});
 }
 
-function waitForServer(timeoutMs = 30_000) {
-	const deadline = Date.now() + timeoutMs;
+function portIsFree() {
+	return new Promise((resolve) => {
+		const probe = net.createServer();
+		probe.once("error", () => resolve(false));
+		probe.listen(PORT, HOST, () => probe.close(() => resolve(true)));
+	});
+}
+
+/** The instance token of whatever answers on the port (null if it has none). */
+function askInstance() {
 	return new Promise((resolve, reject) => {
-		const attempt = () => {
-			const req = http.get(HOME_URL, (res) => {
-				res.resume();
-				resolve();
+		const req = http.get(`${HOME_URL}api/health`, { timeout: 5000 }, (res) => {
+			let body = "";
+			res.setEncoding("utf8");
+			res.on("data", (chunk) => {
+				body += chunk;
+				if (body.length > 10_000) req.destroy(new Error("Not this app's answer."));
 			});
-			req.on("error", () => {
-				if (Date.now() > deadline) {
-					reject(new Error(`The local server did not start within ${timeoutMs / 1000} seconds.`));
-				} else {
-					setTimeout(attempt, 250);
+			res.on("error", reject);
+			res.on("end", () => {
+				try {
+					resolve(JSON.parse(body).instance ?? null);
+				} catch {
+					resolve(null);
 				}
 			});
-		};
-		attempt();
+		});
+		req.on("timeout", () => req.destroy(new Error("No answer.")));
+		req.on("error", reject);
 	});
+}
+
+/** Applies to every window, including ones the app opens itself. */
+function guardLinks(contents) {
+	// Links to the outside world (a release page, a source) open in the
+	// user's browser, never by navigating the app window away from the
+	// local server: the window has no Back button. Installers are fetched
+	// without leaving the page and land in the will-download handler.
+	const handOff = (url, action) => {
+		if (action === "download") contents.downloadURL(url);
+		if (action === "browser") void shell.openExternal(url);
+	};
+	contents.setWindowOpenHandler(({ url }) => {
+		const action = linkAction(url, HOME_URL);
+		if (action === "app") return { action: "allow" };
+		handOff(url, action);
+		return { action: "deny" };
+	});
+	contents.on("will-navigate", (event) => {
+		const action = linkAction(event.url, HOME_URL);
+		if (action === "app") return;
+		event.preventDefault();
+		handOff(event.url, action);
+	});
+}
+
+function showWindow() {
+	if (!mainWindow) {
+		if (serverReady) createWindow();
+		return;
+	}
+	if (mainWindow.isMinimized()) mainWindow.restore();
+	mainWindow.show();
+	mainWindow.focus();
 }
 
 function createWindow() {
@@ -101,14 +156,6 @@ function createWindow() {
 		width: 1200,
 		height: 800,
 		title: "EssayHarness",
-	});
-	// Links to the outside world (a release page, a source) open in the
-	// user's browser, never by navigating the app window away from the
-	// local server.
-	mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-		if (url.startsWith(HOME_URL)) return { action: "allow" };
-		void shell.openExternal(url);
-		return { action: "deny" };
 	});
 	// An update download started from the in-app notice lands here: save
 	// the installer to Downloads without a file dialog, show progress in
@@ -147,22 +194,42 @@ function createWindow() {
 	});
 }
 
-app.whenReady().then(async () => {
-	startServer();
+async function launch() {
 	try {
-		await waitForServer();
+		if (!(await waitForFreePort(portIsFree))) throw new Error(portBusyMessage(PORT));
+		if (quitting) return;
+		startServer();
+		await waitForOwnServer({
+			token: INSTANCE_TOKEN,
+			port: PORT,
+			probe: askInstance,
+			exited: () => serverProcess === null,
+		});
 	} catch (err) {
-		dialog.showErrorBox("EssayHarness", String(err));
+		if (quitting) return;
+		dialog.showErrorBox("EssayHarness", err instanceof Error ? err.message : String(err));
 		app.quit();
 		return;
 	}
+	serverReady = true;
 	createWindow();
 
 	app.on("activate", () => {
 		// macOS: re-open the window when the dock icon is clicked.
 		if (BrowserWindow.getAllWindows().length === 0) createWindow();
 	});
-});
+}
+
+app.on("web-contents-created", (_event, contents) => guardLinks(contents));
+
+// One copy at a time: the port and the data folder are shared, so opening the
+// app again brings up the window that is already there.
+if (app.requestSingleInstanceLock()) {
+	app.on("second-instance", showWindow);
+	void app.whenReady().then(launch);
+} else {
+	app.quit();
+}
 
 app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
