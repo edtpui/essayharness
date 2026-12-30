@@ -225,6 +225,12 @@ export function pcmToWav(pcm: Buffer, sampleRate: number): Buffer {
 	return Buffer.concat([header, pcm]);
 }
 
+/** whisper-server puts each segment on its own line, often mid-sentence. Each
+ *  segment already carries its leading space where one belongs. */
+export function joinSegments(text: string): string {
+	return text.replace(/[\r\n]+/g, "").replace(/ {2,}/g, " ").trim();
+}
+
 /** Transcribes one segment of 16-bit mono PCM with the local engine. */
 export async function transcribePcm(pcm: Buffer, sampleRate: number, language: string): Promise<string> {
 	const port = await ensureWhisperServer();
@@ -240,7 +246,7 @@ export async function transcribePcm(pcm: Buffer, sampleRate: number, language: s
 	}
 	if (!res.ok) throw new HttpError(502, `The local dictation engine returned an error (${res.status}).`);
 	const data = (await res.json().catch(() => ({}))) as { text?: string };
-	return (data.text ?? "").trim();
+	return joinSegments(data.text ?? "");
 }
 
 /** Model size on disk, for status displays. */
